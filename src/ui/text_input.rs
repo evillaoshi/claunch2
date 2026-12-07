@@ -132,6 +132,10 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle);
+        // A custom input can sit above clickable tiles in an in-panel dialog.
+        // Stop the mouse-down from reaching those tiles: otherwise clicking the
+        // rename input launches the program underneath and hides the popup.
+        cx.stop_propagation();
         self.is_selecting = true;
 
         if event.modifiers.shift {
@@ -141,7 +145,14 @@ impl TextInput {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.is_selecting = false;
+        cx.stop_propagation();
+    }
+
+    /// Mouse-up outside the input must not stop propagation: dialog buttons
+    /// rely on that same mouse-up to generate their click event.
+    fn on_mouse_up_out(&mut self, _: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
         self.is_selecting = false;
     }
 
@@ -608,7 +619,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::copy))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up_out))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .bg(rgb(0xFFFFFF))
             .border_1()

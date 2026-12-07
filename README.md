@@ -3,7 +3,7 @@
 Windows 11 桌面启动器复刻版，使用 Rust + GPUI 自绘。
 
 - 程序名：`claunch2`
-- 当前版本：v0.16.3
+- 当前版本：v0.16.8
 - 配置：exe 同目录 `config.json`
 - 剪贴板历史：exe 同目录 `clipboard.db`
 - 日志：`%TEMP%\claunch2.log`
@@ -13,7 +13,7 @@ Windows 11 桌面启动器复刻版，使用 Rust + GPUI 自绘。
 - 屏幕底边左键点击弹出面板
 - 12 列 × 2 行网格；行列数可调
 - 分组（Tables）与程序（Items）管理
-- 面板内分组标签右键菜单、分组拖动排序
+- 面板内分组标签右键菜单（插入/重命名/删除）、分组拖动排序
 - 程序图标拖动：同页交换，跨页移动
 - 程序右键菜单：打开父目录、删除、程序属性
 - 分组/程序树右键菜单、拖动排序与落点预览
@@ -53,8 +53,8 @@ cargo build --release --target x86_64-pc-windows-msvc
 当推送以 `v` 开头的 tag 时：
 
 ```bash
-git tag v0.16.3
-git push origin v0.16.3
+git tag v0.16.8
+git push origin v0.16.8
 ```
 
 GitHub Actions 会：
@@ -65,8 +65,8 @@ GitHub Actions 会：
 4. 生成：
 
 ```text
-claunch2-v0.16.3-win64.zip
-claunch2-v0.16.3-win64.zip.sha256
+claunch2-v0.16.8-win64.zip
+claunch2-v0.16.8-win64.zip.sha256
 ```
 
 5. 上传为 Workflow Artifact

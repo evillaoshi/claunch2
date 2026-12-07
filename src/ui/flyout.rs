@@ -199,6 +199,8 @@ pub struct Flyout {
     suppress_click_until: Option<Instant>,
     insert_page: Option<usize>,
     insert_page_name: Entity<TextInput>,
+    rename_page: Option<usize>,
+    rename_page_name: Entity<TextInput>,
     /// Index of the tab currently being dragged (shared with the drag view
     /// constructor so the source tab can be drawn at 50% opacity).
     tab_drag_index: Rc<Cell<Option<usize>>>,
@@ -241,6 +243,7 @@ impl Flyout {
         let tile_h = tile_height(icon_size, label_size, show_labels);
         let theme = crate::theme::by_id(&config.theme);
         let insert_page_name = cx.new(|cx| TextInput::new("分组名称", "", cx));
+        let rename_page_name = cx.new(|cx| TextInput::new("分组名称", "", cx));
 
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
             if !this.started {
@@ -257,6 +260,7 @@ impl Flyout {
                 && this.auto_hide
                 && !this.pinned
                 && this.insert_page.is_none()
+                && this.rename_page.is_none()
                 && !platform::monitor::is_context_menu_open()
                 && this.shown_at.elapsed() > this.hide_delay
             {
@@ -285,6 +289,8 @@ impl Flyout {
             suppress_click_until: None,
             insert_page: None,
             insert_page_name,
+            rename_page: None,
+            rename_page_name,
             tab_drag_index: Rc::new(Cell::new(None)),
             tab_insert: None,
             item_drop: None,
@@ -352,6 +358,53 @@ impl Flyout {
         cx.notify();
     }
 
+    fn open_rename_page_dialog(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = self.pages.get(index) else {
+            platform::log::write(&format!("page rename: ignored invalid group index {index}"));
+            return;
+        };
+        let name = page.name.clone();
+        platform::log::write(&format!(
+            "page rename: opened dialog for group {index} ({name:?})"
+        ));
+        self.rename_page = Some(index);
+        self.rename_page_name
+            .update(cx, |input, cx| input.set_text(name, cx));
+        window.focus(&self.rename_page_name.read(cx).focus_handle(cx));
+        cx.notify();
+    }
+
+    fn rename_page_named(&mut self, index: usize, name: String, cx: &mut Context<Self>) {
+        let name = name.trim().to_string();
+        let mut config = config::load_or_create();
+        let Some(page) = config.pages.get_mut(index) else {
+            platform::log::write(&format!("page rename: config group {index} out of range"));
+            self.rename_page = None;
+            cx.notify();
+            return;
+        };
+        let old_name = page.name.clone();
+        let name = if name.is_empty() { old_name.clone() } else { name };
+        page.name = name.clone();
+        if let Err(err) = config::save(&config) {
+            platform::log::write(&format!("page rename: save failed: {err}"));
+            self.rename_page = None;
+            cx.notify();
+            return;
+        }
+        self.pages = crate::model::build_pages(&config);
+        self.rename_page = None;
+        platform::log::write(&format!(
+            "page rename: group {index} {old_name:?} -> {name:?}"
+        ));
+        cx.notify();
+    }
+
     /// Opens the in-panel tab menu at the current cursor position.
     fn open_tab_menu(&mut self, tab: Option<usize>, position: Point<Pixels>, cx: &mut Context<Self>) {
         platform::log::write(&format!("tab menu: opened for tab {tab:?} at {position:?}"));
@@ -374,7 +427,7 @@ impl Flyout {
         // Keep the menu inside the popup: the panel can be as small as the
         // tab row plus one grid row, so clamp against a conservative size.
         const MENU_W: f32 = 150.0;
-        const MENU_H: f32 = 62.0;
+        const MENU_H: f32 = 86.0;
         let panel_w = self.cols as f32 * TILE_W;
         let panel_h = HEADER_H + TAB_H + self.rows as f32 * self.tile_h;
         let left = position.x.min(px((panel_w - MENU_W).max(0.)));
@@ -399,6 +452,29 @@ impl Flyout {
                 // Clicks inside the menu must not fall through to the panel.
                 cx.stop_propagation();
             }))
+            .when(tab.is_some(), |menu| {
+                menu.child(
+                    div()
+                        .id("tab-menu-rename")
+                        .h(px(24.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.text))
+                        .hover(|style| style.bg(rgb(theme.hover())))
+                        .child("重命名")
+                        .on_click(cx.listener(move |this, _event, window, cx| {
+                            let Some(index) = tab else {
+                                return;
+                            };
+                            this.tab_menu = None;
+                            this.open_rename_page_dialog(index, window, cx);
+                        })),
+                )
+            })
             .child(
                 div()
                     .id("tab-menu-insert")
@@ -1501,6 +1577,18 @@ impl Render for Flyout {
                 .flex()
                 .items_center()
                 .justify_center()
+                // The dialog is a transparent overlay above the grid. Without
+                // this shield a click on the input can fall through to the tile
+                // underneath, launching it and hiding the panel.
+                .on_any_mouse_down(cx.listener(|_this, _event, _window, cx| {
+                    cx.stop_propagation();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|_this, _event, _window, cx| {
+                    cx.stop_propagation();
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|_this, _event, _window, cx| {
+                    cx.stop_propagation();
+                }))
                 .child(
                     div()
                         .w(px(280.))
@@ -1592,6 +1680,112 @@ impl Render for Flyout {
                 )
         });
 
+        let rename_dialog = self.rename_page.map(|_| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                // Stop dialog clicks from reaching the grid tiles underneath.
+                // Otherwise focusing the rename input launches a program and
+                // hides the popup.
+                .on_any_mouse_down(cx.listener(|_this, _event, _window, cx| {
+                    cx.stop_propagation();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|_this, _event, _window, cx| {
+                    cx.stop_propagation();
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|_this, _event, _window, cx| {
+                    cx.stop_propagation();
+                }))
+                .child(
+                    div()
+                        .w(px(280.))
+                        .p(px(14.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .rounded(px(8.))
+                        .bg(rgb(grid_bg))
+                        .border_1()
+                        .border_color(rgb(header_border))
+                        .shadow_md()
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(text_color))
+                                .child("重命名分组"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(rgb(text_muted))
+                                .child("修改所选分组的名称"),
+                        )
+                        .child(
+                            div()
+                                .px(px(8.))
+                                .py(px(5.))
+                                .rounded(px(4.))
+                                .bg(rgb(header_bg))
+                                .border_1()
+                                .border_color(rgb(header_border))
+                                .child(self.rename_page_name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .id("rename-page-cancel")
+                                        .px(px(8.))
+                                        .py(px(4.))
+                                        .rounded(px(4.))
+                                        .bg(rgb(header_bg))
+                                        .border_1()
+                                        .border_color(rgb(header_border))
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(text_color))
+                                        .on_click(cx.listener(|this, _event, _window, cx| {
+                                            this.rename_page = None;
+                                            cx.notify();
+                                        }))
+                                        .child("取消"),
+                                )
+                                .child(
+                                    div()
+                                        .id("rename-page-confirm")
+                                        .px(px(8.))
+                                        .py(px(4.))
+                                        .rounded(px(4.))
+                                        .bg(rgb(tab_active))
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(tab_active_text))
+                                        .on_click(cx.listener(|this, _event, _window, cx| {
+                                            let name = this
+                                                .rename_page_name
+                                                .read(cx)
+                                                .text()
+                                                .trim()
+                                                .to_string();
+                                            let Some(index) = this.rename_page.take() else {
+                                                return;
+                                            };
+                                            this.rename_page_named(index, name, cx);
+                                        }))
+                                        .child("重命名"),
+                                ),
+                        ),
+                )
+        });
+
         let tab_menu = self.render_tab_menu(cx);
         let mut root = div()
             .size_full()
@@ -1610,6 +1804,9 @@ impl Render for Flyout {
                         cx.notify();
                     } else if this.insert_page.is_some() {
                         this.insert_page = None;
+                        cx.notify();
+                    } else if this.rename_page.is_some() {
+                        this.rename_page = None;
                         cx.notify();
                     } else {
                         platform::log::write("escape pressed; hiding");
@@ -1632,6 +1829,9 @@ impl Render for Flyout {
             .child(tab_row)
             .child(grid);
         if let Some(dialog) = insert_dialog {
+            root = root.child(dialog);
+        }
+        if let Some(dialog) = rename_dialog {
             root = root.child(dialog);
         }
         if let Some(menu) = tab_menu {

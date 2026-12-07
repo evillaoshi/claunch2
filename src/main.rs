@@ -17,7 +17,7 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         platform::log::write(&format!("PANIC: {info}"));
     }));
-    platform::log::write("=== claunch2 0.16.3 starting ===");
+    platform::log::write("=== claunch2 0.16.8 starting ===");
     platform::win::set_app_user_model_id("claunch2");
 
     let Some(instance) = platform::single_instance::attach_or_signal() else {
@@ -49,10 +49,12 @@ fn main() {
             KeyBinding::new("right", ui::text_input::Right, None),
             KeyBinding::new("shift-left", ui::text_input::SelectLeft, None),
             KeyBinding::new("shift-right", ui::text_input::SelectRight, None),
-            KeyBinding::new("cmd-a", ui::text_input::SelectAll, None),
-            KeyBinding::new("cmd-v", ui::text_input::Paste, None),
-            KeyBinding::new("cmd-c", ui::text_input::Copy, None),
-            KeyBinding::new("cmd-x", ui::text_input::Cut, None),
+            // On Windows GPUI's "cmd" modifier is the Windows key, not Ctrl.
+            // Use explicit Ctrl bindings so Ctrl+A/C/V/X work in every TextInput.
+            KeyBinding::new("ctrl-a", ui::text_input::SelectAll, None),
+            KeyBinding::new("ctrl-v", ui::text_input::Paste, None),
+            KeyBinding::new("ctrl-c", ui::text_input::Copy, None),
+            KeyBinding::new("ctrl-x", ui::text_input::Cut, None),
             KeyBinding::new("home", ui::text_input::Home, None),
             KeyBinding::new("end", ui::text_input::End, None),
         ]);
@@ -135,9 +137,15 @@ fn main() {
                             platform::log::write("item dialog: target no longer exists");
                             continue;
                         }
-                        let _ = handle.update(cx, |view, window, cx| {
-                            view.hide_popup(window, cx);
-                        });
+                        if config.pinned {
+                            platform::log::write(
+                                "item dialog: keeping popup visible because panel is pinned",
+                            );
+                        } else {
+                            let _ = handle.update(cx, |view, window, cx| {
+                                view.hide_popup(window, cx);
+                            });
+                        }
                         let sender = settings_tx.clone();
                         let display_bounds = cx
                             .update(|cx| cx.primary_display().map(|display| display.bounds()))
