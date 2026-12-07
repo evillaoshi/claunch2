@@ -1,0 +1,540 @@
+{
+  "version": 5,
+  "rows": 2,
+  "cols": 12,
+  "pages": [
+    {
+      "name": "页面 1",
+      "items": [
+        {
+          "label": "计算机",
+          "command": "shell:MyComputerFolder",
+          "enabled": true,
+          "icon": null,
+          "tint": null,
+          "args": null,
+          "working_dir": null
+        },
+        {
+          "label": "所有控制面板项",
+          "command": "control.exe",
+          "enabled": true,
+          "icon": null,
+          "tint": null,
+          "args": null,
+          "working_dir": null
+        },
+        {
+          "label": "回收站",
+          "command": "shell:RecycleBinFolder",
+          "enabled": true,
+          "icon": null,
+          "tint": null,
+          "args": null,
+          "working_dir": null
+        },
+        {
+          "label": "Windows 退出菜单",
+          "command": "shutdown.exe /i",
+          "enabled": true,
+          "icon": null,
+          "tint": null,
+          "args": null,
+          "working_dir": null
+        }
+      ]
+    },
+    {
+      "name": "common",
+      "items": [
+        {
+          "label": "yl",
+          "command": "D:\\program\\common\\centbrowser\\chrome.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\centbrowser\\chrome.exe",
+          "tint": null,
+          "args": "--user-data-dir=yl_config",
+          "working_dir": "D:\\program\\common\\centbrowser"
+        },
+        {
+          "label": "Everything",
+          "command": "D:\\program\\common\\everything\\Everything.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\everything\\Everything.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\common\\everything"
+        },
+        {
+          "label": "Advanced IP Scanner",
+          "command": "D:\\program\\gr_tools\\Advanced IP Scanner.exe",
+          "enabled": true,
+          "icon": "D:\\program\\gr_tools\\Advanced IP Scanner.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\gr_tools"
+        },
+        {
+          "label": "摄像头",
+          "command": "D:\\program\\gr_tools\\USB摄像头采集调试工具2020\\摄像头.exe",
+          "enabled": true,
+          "icon": "D:\\program\\gr_tools\\USB摄像头采集调试工具2020\\摄像头.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\gr_tools\\USB摄像头采集调试工具2020"
+        },
+        {
+          "label": "netscan",
+          "command": "D:\\program\\gr_tools\\netscan\\netscan.exe",
+          "enabled": true,
+          "icon": "D:\\program\\gr_tools\\netscan\\netscan.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\gr_tools\\netscan"
+        },
+        {
+          "label": "VNC-Viewer-6.17.731-Windows-64bit",
+          "command": "D:\\program\\gr_tools\\VNC-Viewer-6.17.731-Windows-64bit.exe",
+          "enabled": true,
+          "icon": "D:\\program\\gr_tools\\VNC-Viewer-6.17.731-Windows-64bit.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\gr_tools"
+        },
+        {
+          "label": "work",
+          "command": "D:\\program\\common\\centbrowser\\chrome.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\centbrowser\\chrome.exe",
+          "tint": null,
+          "args": "--user-data-dir=work_config",
+          "working_dir": "D:\\program\\common\\centbrowser"
+        },
+        {
+          "label": "baidunetdisk",
+          "command": "D:\\program\\common\\BaiduNetdisk\\baidunetdisk.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\BaiduNetdisk\\baidunetdisk.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\common\\BaiduNetdisk"
+        },
+        {
+          "label": "Obsidian",
+          "command": "D:\\program\\common\\Obsidian\\Obsidian.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\Obsidian\\Obsidian.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\common\\Obsidian.1.3.5"
+        },
+        {
+          "label": "Telegram",
+          "command": "D:\\program\\common\\Telegram\\Telegram.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\Telegram\\Telegram.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\common\\Telegram"
+        },
+        {
+          "label": "chrome",
+          "command": "D:\\program\\common\\centbrowser\\chrome.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\centbrowser\\chrome.exe",
+          "tint": null,
+          "args": "--user-data-dir=temp",
+          "working_dir": "D:\\program\\common\\centbrowser"
+        },
+        {
+          "label": "wireguard",
+          "command": "D:\\program\\common\\WireGuard\\wireguard.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\WireGuard\\wireguard.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\common\\WireGuard"
+        },
+        {
+          "label": "dukto",
+          "command": "D:\\program\\gr_tools\\1\\Duk\\dukto.exe",
+          "enabled": true,
+          "icon": "D:\\program\\gr_tools\\1\\Duk\\dukto.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\gr_tools\\Duk"
+        },
+        {
+          "label": "123pan",
+          "command": "D:\\program\\common\\123pan\\123pan.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\123pan\\123pan.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\common\\123pan"
+        },
+        {
+          "label": "foobar2000",
+          "command": "D:\\program\\common\\foobar2000\\foobar2000.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\foobar2000\\foobar2000.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\common\\foobar2000"
+        },
+        {
+          "label": "GoodSync",
+          "command": "D:\\program\\common\\GoodSync\\GoodSync.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\GoodSync\\GoodSync.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\common\\GoodSync"
+        },
+        {
+          "label": "PixPin",
+          "command": "D:\\program\\gr_tools\\1\\PixPin\\PixPin.exe",
+          "enabled": true,
+          "icon": "D:\\program\\gr_tools\\1\\PixPin\\PixPin.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\common\\PixPin"
+        },
+        {
+          "label": "BitComet_x64",
+          "command": "D:\\program\\common\\BitComet_2.07\\BitComet_x64.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\BitComet_2.07\\BitComet_x64.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\common\\BitComet_2.07"
+        },
+        {
+          "label": "Thunder",
+          "command": "D:\\program\\common\\Thunder\\Program\\Thunder.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\Thunder\\Program\\Thunder.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\common\\Thunder\\Program"
+        },
+        {
+          "label": "v2rayN",
+          "command": "D:\\program\\common\\v2rayN-windows-64\\v2rayN.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\v2rayN-windows-64\\v2rayN.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\common\\v2rayN-windows-64"
+        },
+        {
+          "label": "SMMVSplitter_Business",
+          "command": "D:\\program\\gr_tools\\2\\SMMVSplitterBusinessPortable\\SMMVSplitter_Business.exe",
+          "enabled": true,
+          "icon": "D:\\program\\gr_tools\\2\\SMMVSplitterBusinessPortable\\SMMVSplitter_Business.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\gr_tools\\2\\SMMVSplitterBusinessPortable"
+        },
+        {
+          "label": "clash-verge",
+          "command": "D:\\program\\common\\Clash Verge\\clash-verge.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\Clash Verge\\clash-verge.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\common\\Clash Verge"
+        },
+        {
+          "label": "clash-verge-slint",
+          "command": "D:\\program\\common\\clash-slint\\clash-verge-slint.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\clash-slint\\clash-verge-slint.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\common\\clash-slint"
+        }
+      ]
+    },
+    {
+      "name": "work",
+      "items": [
+        {
+          "label": "文件校验工具",
+          "command": "D:\\program\\\\文件校验工具.exe",
+          "enabled": true,
+          "icon": "D:\\program\\\\文件校验工具.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\"
+        },
+        {
+          "label": "navicat",
+          "command": "D:\\program\\work\\Navicat Premium\\navicat.exe",
+          "enabled": true,
+          "icon": "D:\\program\\work\\Navicat Premium\\navicat.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\work\\Navicat Premium"
+        },
+        {
+          "label": "sokit",
+          "command": "D:\\program\\tools\\sokit-1.3\\sokit.exe",
+          "enabled": true,
+          "icon": "D:\\program\\tools\\sokit-1.3\\sokit.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\tools\\sokit-1.3"
+        },
+        {
+          "label": "GitExtensions",
+          "command": "D:\\program\\work\\GitExtensions\\GitExtensions.exe",
+          "enabled": true,
+          "icon": "D:\\program\\work\\GitExtensions\\GitExtensions.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\work\\GitExtensions"
+        },
+        {
+          "label": "smartsvn",
+          "command": "D:\\program\\work\\SmartSVN 11\\bin\\smartsvn.exe",
+          "enabled": true,
+          "icon": "D:\\program\\work\\SmartSVN 11\\bin\\smartsvn.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\work\\SmartSVN 11\\bin"
+        },
+        {
+          "label": "YAT",
+          "command": "D:\\program\\gr_tools\\YAT\\YAT.exe",
+          "enabled": true,
+          "icon": "D:\\program\\gr_tools\\YAT\\YAT.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\gr_tools\\YAT"
+        },
+        {
+          "label": "sscom5.13.1",
+          "command": "D:\\program\\gr_tools\\sscom\\sscom5.13.1.exe",
+          "enabled": true,
+          "icon": "D:\\program\\gr_tools\\sscom\\sscom5.13.1.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\gr_tools\\sscom"
+        },
+        {
+          "label": "Code",
+          "command": "D:\\program\\work\\VSCode\\Code.exe",
+          "enabled": true,
+          "icon": "D:\\program\\work\\VSCode\\Code.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\work\\VSCode"
+        },
+        {
+          "label": "Cmder",
+          "command": "D:\\program\\work\\cmder_msys2\\cmder_mini\\Cmder.exe",
+          "enabled": true,
+          "icon": "D:\\program\\work\\cmder_msys2\\cmder_mini\\Cmder.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\work\\cmder_msys2\\cmder_mini"
+        },
+        {
+          "label": "vofa+",
+          "command": "D:\\program\\gr_tools\\x64\\vofa+.exe",
+          "enabled": true,
+          "icon": "D:\\program\\gr_tools\\x64\\vofa+.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\gr_tools\\x64"
+        },
+        {
+          "label": "MobaXterm",
+          "command": "D:\\program\\work\\mobaxterm\\MobaXterm.exe",
+          "enabled": true,
+          "icon": "D:\\program\\work\\mobaxterm\\MobaXterm.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\work\\mobaxterm"
+        },
+        {
+          "label": "WinSCP",
+          "command": "D:\\program\\common\\WinSCP\\WinSCP.exe",
+          "enabled": true,
+          "icon": "D:\\program\\common\\WinSCP\\WinSCP.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\common\\WinSCP"
+        },
+        {
+          "label": "HxD",
+          "command": "D:\\program\\gr_tools\\hxd\\HxD.exe",
+          "enabled": true,
+          "icon": "D:\\program\\gr_tools\\hxd\\HxD.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\gr_tools"
+        },
+        {
+          "label": "pycharm64",
+          "command": "D:\\program\\work\\PyCharm2024.2.1C\\bin\\pycharm64.exe",
+          "enabled": true,
+          "icon": "D:\\program\\work\\PyCharm2024.2.1C\\bin\\pycharm64.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\work\\PyCharm2024.2.1C\\bin"
+        },
+        {
+          "label": "vmware",
+          "command": "D:\\program\\work\\VMware17\\vmware.exe",
+          "enabled": true,
+          "icon": "D:\\program\\work\\VMware17\\vmware.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\work\\VMware17"
+        },
+        {
+          "label": "matlab",
+          "command": "D:\\program\\work\\R2024b\\bin\\matlab.exe",
+          "enabled": true,
+          "icon": "D:\\program\\work\\R2024b\\bin\\matlab.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\work\\R2024b\\bin"
+        },
+        {
+          "label": "Code-haxx",
+          "command": "D:\\program\\work\\VSCode\\Code.exe",
+          "enabled": true,
+          "icon": "D:\\program\\work\\VSCode\\Code.exe",
+          "tint": null,
+          "args": "--extensions-dir \"D:\\temp\\vscode-runtime\\extensions\" --user-data-dir=\"D:\\temp\\vscode-runtime\\user\\haxx\"",
+          "working_dir": "D:\\program\\work\\VSCode"
+        },
+        {
+          "label": "BCompare",
+          "command": "D:\\program\\work\\BC5\\BCompare.exe",
+          "enabled": true,
+          "icon": "D:\\program\\work\\BC5\\BCompare.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\work\\BC5"
+        },
+        {
+          "label": "MyHash64",
+          "command": "D:\\program\\gr_tools\\1\\MyHash_1.4\\MyHash64.exe",
+          "enabled": true,
+          "icon": "D:\\program\\gr_tools\\1\\MyHash_1.4\\MyHash64.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\gr_tools\\1\\MyHash_1.4"
+        },
+        {
+          "label": "Netcatty",
+          "command": "D:\\program\\work\\Netcatty-1.1.82-win-x64\\Netcatty.exe",
+          "enabled": true,
+          "icon": "D:\\program\\work\\Netcatty-1.1.82-win-x64\\Netcatty.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\work\\Netcatty-1.1.82-win-x64"
+        },
+        {
+          "label": "motty",
+          "command": "D:\\program\\work\\motty\\motty.exe",
+          "enabled": true,
+          "icon": "D:\\program\\work\\motty\\motty.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\work\\motty"
+        }
+      ]
+    },
+    {
+      "name": "vyg",
+      "items": [
+        {
+          "label": "CloudCompare.exe",
+          "command": "D:\\desktop_mirror\\CloudCompare.exe.lnk",
+          "enabled": true,
+          "icon": "D:\\desktop_mirror\\CloudCompare.exe.lnk",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\desktop_mirror"
+        },
+        {
+          "label": "E-Mobile",
+          "command": "D:\\program\\vyg\\emobile7\\E-Mobile.exe",
+          "enabled": true,
+          "icon": "D:\\program\\vyg\\emobile7\\E-Mobile.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\vyg\\emobile7"
+        }
+      ]
+    },
+    {
+      "name": "game",
+      "items": [
+        {
+          "label": "Content Manager.exe",
+          "command": "D:\\assetcorsa\\Content Manager.exe",
+          "enabled": true,
+          "icon": "D:\\assetcorsa\\Content Manager.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\assetcorsa\\assetcorsa"
+        },
+        {
+          "label": "vp4S",
+          "command": "D:\\temp\\3DMGAME_Virtual_Pool_4.CHS.Green\\Virtual Pool 4\\vp4S.exe",
+          "enabled": true,
+          "icon": "D:\\temp\\3DMGAME_Virtual_Pool_4.CHS.Green\\Virtual Pool 4\\vp4S.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\temp\\3DMGAME_Virtual_Pool_4.CHS.Green\\Virtual Pool 4"
+        },
+        {
+          "label": "hexin",
+          "command": "D:\\program\\gr_tools\\同花顺\\hexin.exe",
+          "enabled": true,
+          "icon": "D:\\program\\gr_tools\\同花顺\\hexin.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\program\\gr_tools\\同花顺"
+        },
+        {
+          "label": "WavMain",
+          "command": "D:\\temp\\Compass\\WavMain\\WavMain.exe",
+          "enabled": true,
+          "icon": "D:\\temp\\Compass\\WavMain\\WavMain.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "D:\\temp\\Compass\\WavMain"
+        },
+        {
+          "label": "通达信金融终端",
+          "command": "C:\\new_tdx\\tdxw.exe",
+          "enabled": true,
+          "icon": "C:\\new_tdx\\tdxw.exe",
+          "tint": null,
+          "args": null,
+          "working_dir": "C:\\new_tdx\\"
+        }
+      ]
+    }
+  ],
+  "caption": "CLaunch",
+  "edge_click": true,
+  "auto_hide": true,
+  "hide_delay_ms": 300,
+  "always_on_top": true,
+  "pinned": false,
+  "clipboard_enabled": true,
+  "clipboard_persist": false,
+  "clipboard_max_entries": 100,
+  "icon_size": 32,
+  "label_size": 12,
+  "show_labels": true,
+  "theme": "winc-paper"
+}

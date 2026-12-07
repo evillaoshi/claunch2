@@ -1,0 +1,9 @@
+/target/
+/target-static/
+/dist/
+*.log
+*.pdb
+*.ilk
+clipboard.db
+config.backup.json
+.DS_Store

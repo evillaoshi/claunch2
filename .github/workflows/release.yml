@@ -1,0 +1,134 @@
+name: Release Windows x64
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: target-static
+  XWIN_ARCH: x86_64
+
+jobs:
+  build-win64:
+    name: Build claunch2 Windows x64
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            lld \
+            llvm \
+            cmake \
+            ninja-build \
+            pkg-config \
+            zip \
+            unzip
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: llvm-tools
+
+      - name: Use crates.io on GitHub runner
+        run: |
+          cat > .cargo/config.toml <<'EOF'
+          [net]
+          retry = 5
+          git-fetch-with-cli = true
+          EOF
+
+      - name: Cache Cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/cargo-xwin
+            target-static
+          key: ${{ runner.os }}-cargo-xwin-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-xwin-
+
+      - name: Install cargo-xwin
+        run: cargo install cargo-xwin --locked --version 0.24.2
+
+      - name: Cache Microsoft CRT and Windows SDK
+        run: cargo xwin cache xwin
+
+      - name: Build Windows x64 release
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo xwin build \
+            --release \
+            --target x86_64-pc-windows-msvc
+
+      - name: Verify release binary
+        run: |
+          test -f "${CARGO_TARGET_DIR}/x86_64-pc-windows-msvc/release/claunch2.exe"
+          file "${CARGO_TARGET_DIR}/x86_64-pc-windows-msvc/release/claunch2.exe"
+
+      - name: Package release
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          OUT="claunch2-${TAG}-win64.zip"
+
+          rm -rf package
+          mkdir -p package/claunch2
+
+          cp "${CARGO_TARGET_DIR}/x86_64-pc-windows-msvc/release/claunch2.exe" package/claunch2/claunch2.exe
+          cp config.json package/claunch2/config.json
+          cp README.md package/claunch2/README.txt
+          cp vendor/gpui/LICENSE-APACHE package/claunch2/LICENSE-gpui-APACHE.txt
+
+          cd package
+          zip -qr "../${OUT}" claunch2
+          cd ..
+
+          sha256sum "${OUT}" > "${OUT}.sha256"
+          cat "${OUT}.sha256"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: claunch2-${{ github.ref_name }}-win64
+          path: |
+            claunch2-${{ github.ref_name }}-win64.zip
+            claunch2-${{ github.ref_name }}-win64.zip.sha256
+          if-no-files-found: error
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          ZIP="claunch2-${TAG}-win64.zip"
+          SHA="${ZIP}.sha256"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" "$SHA" --clobber
+          else
+            gh release create "$TAG" "$ZIP" "$SHA" \
+              --title "claunch2 $TAG" \
+              --generate-notes
+          fi

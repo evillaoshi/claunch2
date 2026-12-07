@@ -1,0 +1,2703 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{
+    App, Bounds, Context, Div, ElementId, Entity, FocusHandle, Focusable, IntoElement,
+    KeyDownEvent, MouseButton, Pixels, Point, Render, SharedString, Stateful, Window, div,
+    prelude::*, px, rgb,
+};
+
+use crate::config::{self, AppConfig, ItemConfig, PageConfig};
+use crate::platform;
+use crate::platform::monitor::MonitorEvent;
+use crate::ui::text_input::TextInput;
+use crate::ui::tile_height;
+
+// Win11 light palette, matching the panel's existing colours.
+const BG: u32 = 0xF3F3F3;
+const CARD: u32 = 0xFFFFFF;
+const SIDEBAR: u32 = 0xF8F8F8;
+const BORDER: u32 = 0xE2E2E2;
+const TEXT: u32 = 0x1B1B1B;
+const MUTED: u32 = 0x616161;
+const ACCENT: u32 = 0x005FB8;
+const ACCENT_LIGHT: u32 = 0xE8F1FB;
+const HOVER: u32 = 0xEDEDED;
+const DANGER: u32 = 0xC42B1C;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    Clicks,
+    Edges,
+    Circles,
+    Keyboard,
+    Mouse,
+    Folders,
+    Menus,
+    Events,
+    Disabling,
+    Plugins,
+    Display,
+    Appearance,
+    Design1,
+    Design2,
+    Pages,
+    Clipboard,
+    Other,
+}
+
+impl SettingsTab {
+    const ALL: [SettingsTab; 17] = [
+        SettingsTab::Display,
+        SettingsTab::Appearance,
+        SettingsTab::Pages,
+        SettingsTab::Clipboard,
+        SettingsTab::Clicks,
+        SettingsTab::Edges,
+        SettingsTab::Circles,
+        SettingsTab::Keyboard,
+        SettingsTab::Mouse,
+        SettingsTab::Folders,
+        SettingsTab::Menus,
+        SettingsTab::Events,
+        SettingsTab::Disabling,
+        SettingsTab::Plugins,
+        SettingsTab::Design1,
+        SettingsTab::Design2,
+        SettingsTab::Other,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsTab::Clicks => "点击",
+            SettingsTab::Edges => "边缘",
+            SettingsTab::Circles => "画圈",
+            SettingsTab::Keyboard => "键盘",
+            SettingsTab::Mouse => "鼠标",
+            SettingsTab::Folders => "文件夹",
+            SettingsTab::Menus => "菜单",
+            SettingsTab::Events => "事件",
+            SettingsTab::Disabling => "禁用",
+            SettingsTab::Plugins => "插件",
+            SettingsTab::Display => "显示",
+            SettingsTab::Appearance => "外观",
+            SettingsTab::Design1 => "设计 1",
+            SettingsTab::Design2 => "设计 2",
+            SettingsTab::Pages => "分组和程序",
+            SettingsTab::Clipboard => "剪贴板",
+            SettingsTab::Other => "其他",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            SettingsTab::Pages => "分组相当于面板上的一个标签页；程序是分组里的图标。右键新增或删除，拖动调整顺序。",
+            SettingsTab::Circles => "鼠标画圈手势，可分别配置顺时针和逆时针动作。",
+            SettingsTab::Keyboard => "显示/隐藏热键、基本操作快捷键和程序快捷键。",
+            SettingsTab::Mouse => "鼠标按键功能分配、按住延迟和拖放行为。",
+            SettingsTab::Folders => "注册文件夹时的默认打开方式和拖放动作。",
+            SettingsTab::Menus => "子菜单/文件夹内容菜单的行列数、宽度和自动打开延迟。",
+            SettingsTab::Events => "启动、退出、睡眠和恢复时自动启动指定程序。",
+            SettingsTab::Disabling => "全屏程序、受限模式下禁用点击/热键等功能。",
+            SettingsTab::Appearance => "参考 Winc 的内置配色主题，为面板选择浅色或深色外观。",
+            SettingsTab::Plugins => "加载 CLaunch 兼容插件（需要稳定的插件 ABI）。",
+            _ => "",
+        }
+    }
+}
+
+/// Which text field a "浏览..." button writes into.
+#[derive(Clone, Copy)]
+enum BrowseTarget {
+    Command,
+    Icon,
+}
+
+#[derive(Clone, Copy)]
+enum StepperField {
+    Cols,
+    Rows,
+    HideDelay,
+    IconSize,
+    LabelSize,
+}
+
+/// One measured row of the settings tree, in render order.
+#[derive(Clone)]
+struct TreeRow {
+    /// Page (group) index this row belongs to.
+    page: usize,
+    /// `None` for the group header row, `Some(index)` for a program row.
+    item: Option<usize>,
+    bounds: Bounds<Pixels>,
+}
+
+#[derive(Clone)]
+struct TreeItemDrag {
+    page: usize,
+    index: usize,
+    label: String,
+}
+
+#[derive(Clone)]
+struct TreeGroupDrag {
+    index: usize,
+    name: String,
+}
+
+struct TreeDragPreview {
+    label: String,
+    position: Point<Pixels>,
+    accent: u32,
+    text: u32,
+    card: u32,
+}
+
+impl Render for TreeDragPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .pl(self.position.x - px(40.))
+            .pt(self.position.y - px(10.))
+            .child(
+                div()
+                    .h(px(20.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.))
+                    .bg(rgb(self.card))
+                    .border_1()
+                    .border_color(rgb(self.accent))
+                    .text_size(px(11.))
+                    .text_color(rgb(self.text))
+                    .opacity(0.6)
+                    .child(SharedString::from(self.label.clone())),
+            )
+    }
+}
+
+pub struct SettingsView {
+    config: AppConfig,
+    tab: SettingsTab,
+    selected_page: usize,
+    selected_item: Option<usize>,
+    expanded_pages: Vec<bool>,
+    page_name: Entity<TextInput>,
+    item_label: Entity<TextInput>,
+    item_command: Entity<TextInput>,
+    item_args: Entity<TextInput>,
+    item_workdir: Entity<TextInput>,
+    item_icon: Entity<TextInput>,
+    caption_input: Entity<TextInput>,
+    focus_handle: FocusHandle,
+    sender: async_channel::Sender<MonitorEvent>,
+    status: SharedString,
+    status_error: bool,
+    dirty: bool,
+    /// Item being dragged in the tree: (page index, item index).
+    drag_item: Option<(usize, usize)>,
+    /// Group being dragged in the tree (page index).
+    drag_group: Option<usize>,
+    /// Insertion indicator while dragging: (page index, insert row) where the
+    /// row is an item index inside the page, or `None` for the page boundary.
+    tree_drop: Option<(usize, Option<usize>)>,
+    /// Measured tree row geometry so drops can be resolved from the cursor.
+    tree_rows: Rc<RefCell<Vec<TreeRow>>>,
+}
+
+impl SettingsView {
+    pub fn new(
+        config: AppConfig,
+        initial_item: Option<(usize, usize)>,
+        sender: async_channel::Sender<MonitorEvent>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let first_page_name = config
+            .pages
+            .first()
+            .map(|page| page.name.clone())
+            .unwrap_or_default();
+        let caption = config.caption.clone();
+        let mut expanded_pages = vec![false; config.pages.len()];
+        if let Some(first) = expanded_pages.first_mut() {
+            *first = true;
+        }
+
+        let page_name = cx.new(|cx| TextInput::new("分组名称", first_page_name, cx));
+        let item_label = cx.new(|cx| TextInput::new("程序名称", "", cx));
+        let item_command = cx.new(|cx| TextInput::new("notepad.exe 或 C:\\Path\\App.exe", "", cx));
+        let item_args = cx.new(|cx| TextInput::new("参数（可选），例如 --foo bar", "", cx));
+        let item_workdir = cx.new(|cx| TextInput::new("工作目录（可选）", "", cx));
+        let item_icon = cx.new(|cx| {
+            TextInput::new("留空=使用命令；可填绝对路径或 System32 文件名", "", cx)
+        });
+        let caption_input = cx.new(|cx| TextInput::new("claunch2", caption, cx));
+
+        let mut view = Self {
+            config,
+            tab: SettingsTab::Pages,
+            selected_page: 0,
+            selected_item: None,
+            expanded_pages,
+            page_name,
+            item_label,
+            item_command,
+            item_args,
+            item_workdir,
+            item_icon,
+            caption_input,
+            focus_handle: cx.focus_handle(),
+            sender,
+            status: "就绪".into(),
+            status_error: false,
+            dirty: false,
+            drag_item: None,
+            drag_group: None,
+            tree_drop: None,
+            tree_rows: Rc::new(RefCell::new(Vec::new())),
+        };
+        if let Some((page, index)) = initial_item
+            && page < view.config.pages.len()
+            && index < view.config.pages[page].items.len()
+        {
+            view.selected_page = page;
+            view.selected_item = Some(index);
+            view.expanded_pages.resize(view.config.pages.len(), false);
+            view.expanded_pages[page] = true;
+            view.sync_page_input(cx);
+            view.sync_item_inputs(cx);
+        }
+        view
+    }
+
+    /// Focus the item editor on a specific page/item, used by the panel's
+    /// context-menu "Properties" command.
+    pub fn open_item(&mut self, page: usize, index: usize, cx: &mut Context<Self>) {
+        if page >= self.config.pages.len() || index >= self.config.pages[page].items.len() {
+            return;
+        }
+        self.commit_editors(cx);
+        self.tab = SettingsTab::Pages;
+        self.selected_page = page;
+        self.selected_item = Some(index);
+        self.expanded_pages.resize(self.config.pages.len(), false);
+        self.expanded_pages[page] = true;
+        self.sync_page_input(cx);
+        self.sync_item_inputs(cx);
+        self.set_status("已打开程序属性", false, cx);
+    }
+
+    fn handle_tree_menu(
+        &mut self,
+        kind: platform::menu::TreeMenuKind,
+        target: Option<(usize, Option<usize>)>,
+        action: platform::menu::TreeMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use platform::menu::TreeMenuAction as A;
+        platform::log::write(&format!(
+            "tree menu: kind {kind:?} target {target:?} action {action:?}"
+        ));
+        match action {
+            A::AddGroup => self.add_group(cx),
+            A::AddProgram => {
+                let page = target
+                    .map(|(page, _)| page)
+                    .unwrap_or(self.selected_page);
+                self.add_program(page, cx);
+            }
+            A::DeleteGroup => {
+                if let Some((page, _)) = target {
+                    self.confirm_delete_group(page, window, cx);
+                }
+            }
+            A::DeleteProgram => {
+                if let Some((page, Some(index))) = target {
+                    self.delete_program(page, index, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Creates a new empty group at the end of the tree.
+    fn add_group(&mut self, cx: &mut Context<Self>) {
+        self.commit_editors(cx);
+        let name = format!("分组 {}", self.config.pages.len() + 1);
+        self.config.pages.push(PageConfig {
+            name: name.clone(),
+            items: Vec::new(),
+        });
+        self.expanded_pages.push(true);
+        self.selected_page = self.config.pages.len() - 1;
+        self.selected_item = None;
+        self.sync_page_input(cx);
+        self.sync_item_inputs(cx);
+        platform::log::write(&format!("tree: created group {name:?}"));
+        self.set_status(format!("已新建分组 {name}"), false, cx);
+        self.dirty = true;
+        cx.notify();
+    }
+
+    /// Appends a program to the end of the given group.
+    fn add_program(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.commit_editors(cx);
+        if page >= self.config.pages.len() {
+            return;
+        }
+        let new_item = ItemConfig {
+            label: "新程序".to_string(),
+            command: String::new(),
+            icon: None,
+            tint: None,
+            args: None,
+            working_dir: None,
+            enabled: true,
+        };
+        // Append after the last enabled program so newly added entries queue up
+        // at the end of the group, exactly like the original CLaunch menu.
+        let group = &mut self.config.pages[page];
+        let index = match group.items.iter().rposition(|item| item.enabled) {
+            Some(last) => {
+                group.items.insert(last + 1, new_item);
+                last + 1
+            }
+            None => match group.items.iter().position(|item| !item.enabled) {
+                Some(free) => {
+                    group.items[free] = new_item;
+                    free
+                }
+                None => {
+                    group.items.push(new_item);
+                    group.items.len() - 1
+                }
+            },
+        };
+        self.expanded_pages.resize(self.config.pages.len(), false);
+        if let Some(expanded) = self.expanded_pages.get_mut(page) {
+            *expanded = true;
+        }
+        self.selected_page = page;
+        self.selected_item = Some(index);
+        self.sync_page_input(cx);
+        self.sync_item_inputs(cx);
+        platform::log::write(&format!(
+            "tree: added program to group {page} at index {index}"
+        ));
+        self.set_status("已在该分组末尾新建程序", false, cx);
+        self.dirty = true;
+        cx.notify();
+    }
+
+    fn delete_program(
+        &mut self,
+        page: usize,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = self
+            .config
+            .pages
+            .get(page)
+            .and_then(|group| group.items.get(index))
+            .map(|item| item.label.clone())
+            .unwrap_or_default();
+        if index >= self.config.pages.get(page).map(|g| g.items.len()).unwrap_or(0) {
+            return;
+        }
+        if !platform::dialog::confirm_delete_program(window, &label) {
+            platform::log::write("tree: delete program cancelled");
+            return;
+        }
+        let group = &mut self.config.pages[page];
+        group.items.remove(index);
+        if self.selected_page == page {
+            self.selected_item = match self.selected_item {
+                Some(selected) if selected == index => None,
+                Some(selected) if selected > index => Some(selected - 1),
+                other => other,
+            };
+        }
+        self.sync_item_inputs(cx);
+        platform::log::write(&format!(
+            "tree: deleted program {label:?} at group {page} index {index}"
+        ));
+        self.set_status(format!("已删除程序 {label}"), false, cx);
+        self.dirty = true;
+        cx.notify();
+    }
+
+    fn confirm_delete_group(
+        &mut self,
+        page: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.config.pages.len() <= 1 {
+            self.set_status("至少要保留一个分组", true, cx);
+            platform::dialog::info(window, "无法删除", "至少要保留一个分组。");
+            return;
+        }
+        let Some(group) = self.config.pages.get(page) else {
+            return;
+        };
+        let name = group.name.clone();
+        let count = group.items.iter().filter(|item| item.enabled).count();
+        if !platform::dialog::confirm_delete_group(window, &name, count) {
+            platform::log::write("tree: delete group cancelled");
+            return;
+        }
+        self.config.pages.remove(page);
+        if page < self.expanded_pages.len() {
+            self.expanded_pages.remove(page);
+        }
+        self.selected_page = self
+            .selected_page
+            .min(self.config.pages.len().saturating_sub(1));
+        self.selected_item = None;
+        self.expanded_pages.resize(self.config.pages.len(), false);
+        if let Some(expanded) = self.expanded_pages.get_mut(self.selected_page) {
+            *expanded = true;
+        }
+        self.sync_page_input(cx);
+        self.sync_item_inputs(cx);
+        platform::log::write(&format!(
+            "tree: deleted group {name:?} ({count} programs)"
+        ));
+        self.set_status(format!("已删除分组 {name}"), false, cx);
+        self.dirty = true;
+        cx.notify();
+    }
+
+    /// Moves a program inside its own group or into another group.
+    fn move_item_to(
+        &mut self,
+        from_page: usize,
+        from_index: usize,
+        to_page: usize,
+        to_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if from_page >= self.config.pages.len() || to_page >= self.config.pages.len() {
+            return;
+        }
+        if from_page == to_page && (from_index == to_index) {
+            cx.notify();
+            return;
+        }
+        if from_index >= self.config.pages[from_page].items.len() {
+            return;
+        }
+        let item = self.config.pages[from_page].items.remove(from_index);
+        let target_len = self.config.pages[to_page].items.len();
+        let mut at = to_index.min(target_len);
+        if from_page == to_page && from_index < at {
+            at -= 1;
+        }
+        at = at.min(self.config.pages[to_page].items.len());
+        self.config.pages[to_page].items.insert(at, item);
+        self.expanded_pages.resize(self.config.pages.len(), false);
+        if let Some(expanded) = self.expanded_pages.get_mut(to_page) {
+            *expanded = true;
+        }
+        self.selected_page = to_page;
+        self.selected_item = Some(at);
+        self.sync_page_input(cx);
+        self.sync_item_inputs(cx);
+        platform::log::write(&format!(
+            "tree: moved program {from_page}:{from_index} -> {to_page}:{at}"
+        ));
+        self.set_status("已调整程序位置", false, cx);
+        self.dirty = true;
+        cx.notify();
+    }
+
+    fn move_group_to(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.config.pages.len() || to > self.config.pages.len() {
+            return;
+        }
+        if from == to || from + 1 == to {
+            cx.notify();
+            return;
+        }
+        let group = self.config.pages.remove(from);
+        let expanded = self
+            .expanded_pages
+            .get(from)
+            .copied()
+            .unwrap_or(false);
+        if from < self.expanded_pages.len() {
+            self.expanded_pages.remove(from);
+        }
+        let at = if from < to { to - 1 } else { to };
+        let at = at.min(self.config.pages.len());
+        self.config.pages.insert(at, group);
+        let at_expanded = at.min(self.expanded_pages.len());
+        self.expanded_pages.insert(at_expanded, expanded);
+        self.selected_page = at;
+        self.selected_item = None;
+        self.sync_page_input(cx);
+        self.sync_item_inputs(cx);
+        platform::log::write(&format!("tree: moved group {from} -> {at}"));
+        self.set_status("已调整分组位置", false, cx);
+        self.dirty = true;
+        cx.notify();
+    }
+
+    fn set_status(&mut self, message: impl Into<SharedString>, error: bool, cx: &mut Context<Self>) {
+        self.status = message.into();
+        self.status_error = error;
+        cx.notify();
+    }
+
+    fn toggle_pinned(&mut self, cx: &mut Context<Self>) {
+        self.commit_editors(cx);
+        let previous = self.config.pinned;
+        let pinned = !previous;
+        self.config.pinned = pinned;
+        match config::save(&self.config) {
+            Ok(()) => {
+                self.dirty = false;
+                platform::log::write(&format!(
+                    "settings: pinned={pinned}; reloading panel"
+                ));
+                if self.sender.try_send(MonitorEvent::ReloadConfig).is_err() {
+                    platform::log::write("settings: failed to send ReloadConfig after pin");
+                    self.set_status("固定状态已保存，但面板刷新失败", true, cx);
+                    return;
+                }
+                self.set_status(
+                    if pinned {
+                        "面板已固定：超时后不会自动隐藏"
+                    } else {
+                        "已取消固定：恢复自动隐藏"
+                    },
+                    false,
+                    cx,
+                );
+            }
+            Err(err) => {
+                self.config.pinned = previous;
+                self.set_status(format!("固定状态保存失败：{err}"), true, cx);
+            }
+        }
+    }
+
+    fn mark_dirty(&mut self, cx: &mut Context<Self>) {
+        self.dirty = true;
+        self.status = "有未保存的更改".into();
+        self.status_error = false;
+        cx.notify();
+    }
+
+    fn page(&self) -> Option<&PageConfig> {
+        self.config.pages.get(self.selected_page)
+    }
+
+    fn page_mut(&mut self) -> Option<&mut PageConfig> {
+        self.config.pages.get_mut(self.selected_page)
+    }
+
+    fn sync_page_input(&self, cx: &mut Context<Self>) {
+        let name = self
+            .page()
+            .map(|page| page.name.clone())
+            .unwrap_or_default();
+        self.page_name
+            .update(cx, |input, cx| input.set_text(name, cx));
+    }
+
+    fn sync_item_inputs(&self, cx: &mut Context<Self>) {
+        let item = self
+            .page()
+            .and_then(|page| self.selected_item.and_then(|index| page.items.get(index)))
+            .cloned();
+        let (label, command, args, workdir, icon) = item
+            .map(|item| {
+                (
+                    item.label,
+                    item.command,
+                    item.args.unwrap_or_default(),
+                    item.working_dir.unwrap_or_default(),
+                    item.icon.unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default();
+        self.item_label
+            .update(cx, |input, cx| input.set_text(label, cx));
+        self.item_command
+            .update(cx, |input, cx| input.set_text(command, cx));
+        self.item_args
+            .update(cx, |input, cx| input.set_text(args, cx));
+        self.item_workdir
+            .update(cx, |input, cx| input.set_text(workdir, cx));
+        self.item_icon
+            .update(cx, |input, cx| input.set_text(icon, cx));
+    }
+
+    fn commit_page_name(&mut self, cx: &mut Context<Self>) {
+        let name = self.page_name.read(cx).text().trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        if let Some(page) = self.page_mut()
+            && page.name != name
+        {
+            page.name = name;
+            self.dirty = true;
+        }
+    }
+
+    fn commit_item(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.selected_item else {
+            return;
+        };
+        let label = self.item_label.read(cx).text().trim().to_string();
+        let command = self.item_command.read(cx).text().trim().to_string();
+        let args = self.item_args.read(cx).text().trim().to_string();
+        let workdir = self.item_workdir.read(cx).text().trim().to_string();
+        let icon = self.item_icon.read(cx).text().trim().to_string();
+
+        if let Some(page) = self.page_mut()
+            && let Some(item) = page.items.get_mut(index)
+        {
+            let new_args = if args.is_empty() { None } else { Some(args) };
+            let new_workdir = if workdir.is_empty() {
+                None
+            } else {
+                Some(workdir)
+            };
+            let new_icon = if icon.is_empty() { None } else { Some(icon) };
+            let has_content = !label.is_empty()
+                || !command.is_empty()
+                || new_args.is_some()
+                || new_workdir.is_some()
+                || new_icon.is_some();
+            if item.label != label
+                || item.command != command
+                || item.args != new_args
+                || item.working_dir != new_workdir
+                || item.icon != new_icon
+                || (!item.enabled && has_content)
+            {
+                item.label = label;
+                item.command = command;
+                item.args = new_args;
+                item.working_dir = new_workdir;
+                item.icon = new_icon;
+                if has_content {
+                    item.enabled = true;
+                }
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn commit_editors(&mut self, cx: &mut Context<Self>) {
+        self.commit_page_name(cx);
+        self.commit_item(cx);
+    }
+
+    fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        if self.tab == tab {
+            return;
+        }
+        self.commit_editors(cx);
+        self.tab = tab;
+        cx.notify();
+    }
+
+    fn select_page(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.config.pages.len() || index == self.selected_page {
+            return;
+        }
+        self.commit_editors(cx);
+        self.selected_page = index;
+        self.selected_item = None;
+        self.expanded_pages.resize(self.config.pages.len(), false);
+        self.expanded_pages[index] = true;
+        self.sync_page_input(cx);
+        self.sync_item_inputs(cx);
+        cx.notify();
+    }
+
+    fn toggle_tree_page(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.config.pages.len() {
+            return;
+        }
+        self.expanded_pages.resize(self.config.pages.len(), false);
+        if self.selected_page != index {
+            self.select_page(index, cx);
+            self.expanded_pages[index] = true;
+        } else {
+            self.expanded_pages[index] = !self.expanded_pages[index];
+            if !self.expanded_pages[index] {
+                self.selected_item = None;
+                self.sync_item_inputs(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn select_tree_item(&mut self, page: usize, index: usize, cx: &mut Context<Self>) {
+        if page >= self.config.pages.len()
+            || index >= self.config.pages[page].items.len()
+        {
+            return;
+        }
+        if page != self.selected_page {
+            self.select_page(page, cx);
+        }
+        self.expanded_pages.resize(self.config.pages.len(), false);
+        self.expanded_pages[page] = true;
+        self.select_item(index, cx);
+    }
+
+    fn select_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.commit_item(cx);
+        self.selected_item = Some(index);
+        self.sync_item_inputs(cx);
+        cx.notify();
+    }
+
+
+
+
+
+
+
+    fn save_item(&mut self, cx: &mut Context<Self>) {
+        self.commit_item(cx);
+        self.set_status("程序已写入草稿；点击“保存并应用”后生效", false, cx);
+    }
+
+    fn reset_item(&mut self, cx: &mut Context<Self>) {
+        self.sync_item_inputs(cx);
+        self.set_status("已还原程序编辑框", false, cx);
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_page_name(cx);
+        self.commit_item(cx);
+
+        self.config.caption = {
+            let caption = self.caption_input.read(cx).text().trim().to_string();
+            if caption.is_empty() {
+                "claunch2".to_string()
+            } else {
+                caption
+            }
+        };
+        self.config.rows = self.config.rows.clamp(1, 10);
+        self.config.cols = self.config.cols.clamp(1, 20);
+        self.config.hide_delay_ms = self.config.hide_delay_ms.clamp(50, 10_000);
+
+        // Safety net: `adjust()` already refuses any grid change that would
+        // hide a visible program. This check is kept as a final guard.
+        if let Some((page, index)) =
+            self.first_newly_hidden_program(self.config.rows, self.config.cols)
+        {
+            let name = self
+                .config
+                .pages
+                .get(page)
+                .map(|group| group.name.clone())
+                .unwrap_or_default();
+            let message = format!(
+                "当前网格只有 {} 格，但分组“{}”的第 {} 格仍有程序。\n\n请先增大网格，或移动/删除该程序后再保存。",
+                self.config.rows * self.config.cols,
+                name,
+                index + 1,
+            );
+            platform::dialog::warn(window, "无法保存", &message);
+            self.set_status(
+                format!("无法保存：网格 {} 格不足以容纳分组“{}”第 {} 格的程序", self.config.rows * self.config.cols, name, index + 1),
+                true,
+                cx,
+            );
+            return;
+        }
+
+        for (index, page) in self.config.pages.iter_mut().enumerate() {
+            if page.name.trim().is_empty() {
+                page.name = format!("分组 {}", index + 1);
+            }
+            for item in page.items.iter_mut() {
+                if item.label.trim().is_empty() {
+                    item.label = "未命名".to_string();
+                }
+            }
+        }
+
+        if let Err(err) = config::save(&self.config) {
+            self.set_status(format!("保存失败：{err}"), true, cx);
+            return;
+        }
+        platform::log::write(&format!(
+            "settings saved: {} pages, {}x{}, theme={}, edge_click={}, auto_hide={}, pinned={}, clipboard={}, clipboard_persist={}, clipboard_limit={}, hide_delay={}ms, topmost={}",
+            self.config.pages.len(),
+            self.config.cols,
+            self.config.rows,
+            self.config.theme,
+            self.config.edge_click,
+            self.config.auto_hide,
+            self.config.pinned,
+            self.config.clipboard_enabled,
+            self.config.clipboard_persist,
+            self.config.clipboard_max_entries,
+            self.config.hide_delay_ms,
+            self.config.always_on_top
+        ));
+
+        if self.sender.try_send(MonitorEvent::ReloadConfig).is_err() {
+            platform::log::write("settings: failed to send ReloadConfig");
+        }
+        self.dirty = false;
+        self.set_status("已保存并应用", false, cx);
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.config = config::load_or_create();
+        self.selected_page = 0;
+        self.selected_item = None;
+        self.expanded_pages = vec![false; self.config.pages.len()];
+        if let Some(first) = self.expanded_pages.first_mut() {
+            *first = true;
+        }
+        self.sync_page_input(cx);
+        self.sync_item_inputs(cx);
+        self.caption_input
+            .update(cx, |input, cx| input.set_text(self.config.caption.clone(), cx));
+        self.dirty = false;
+        if self.sender.try_send(MonitorEvent::ReloadConfig).is_err() {
+            platform::log::write("settings: failed to send ReloadConfig after reload");
+            self.set_status("已重新加载，但通知面板刷新失败", true, cx);
+        } else {
+            platform::log::write("settings: reloaded config and notified panel");
+            self.set_status("已从磁盘重新加载配置并刷新面板", false, cx);
+        }
+    }
+
+    fn import_claunch_ini(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = platform::dialog::pick_file(window, "选择 CLaunch.ini") else {
+            return;
+        };
+        match crate::claunch_ini::import(&path, &self.config) {
+            Ok(config) => {
+                self.config = config;
+                self.selected_page = 0;
+                self.selected_item = None;
+                self.expanded_pages = vec![false; self.config.pages.len()];
+                if let Some(first) = self.expanded_pages.first_mut() {
+                    *first = true;
+                }
+                self.sync_page_input(cx);
+                self.sync_item_inputs(cx);
+                if let Err(err) = config::save(&self.config) {
+                    self.set_status(format!("导入后保存失败：{err}"), true, cx);
+                    return;
+                }
+                if self.sender.try_send(MonitorEvent::ReloadConfig).is_err() {
+                    platform::log::write("settings: failed to send ReloadConfig after ini import");
+                }
+                self.dirty = false;
+                platform::log::write(&format!(
+                    "imported CLaunch.ini: {} pages from {}",
+                    self.config.pages.len(),
+                    path.display()
+                ));
+                self.set_status(
+                    format!("已导入 {} 个分组（其他设置保留）", self.config.pages.len()),
+                    false,
+                    cx,
+                );
+            }
+            Err(err) => {
+                self.set_status(format!("导入失败：{err}"), true, cx);
+            }
+        }
+    }
+
+    fn backup(&mut self, cx: &mut Context<Self>) {
+        self.commit_editors(cx);
+        let source = config::config_path();
+        let target = config::config_dir().join("config.backup.json");
+        match std::fs::copy(&source, &target) {
+            Ok(_) => self.set_status(
+                format!("已备份到 {}", target.display()),
+                false,
+                cx,
+            ),
+            Err(err) => self.set_status(format!("备份失败：{err}"), true, cx),
+        }
+    }
+
+    fn open_config_folder(&self) {
+        platform::shell::launch(&config::config_dir().to_string_lossy());
+    }
+
+    fn open_log(&self) {
+        platform::shell::launch(&platform::log::log_path().to_string_lossy());
+    }
+
+    /// Returns the first enabled program that is inside the current grid but
+    /// would fall outside a grid of `rows x cols`.
+    ///
+    /// Programs that were already outside the current grid are intentionally
+    /// ignored: enlarging the grid must always be allowed even if some old
+    /// configuration still has more programs than slots.
+    fn first_newly_hidden_program(
+        &self,
+        rows: usize,
+        cols: usize,
+    ) -> Option<(usize, usize)> {
+        let old_capacity = self.config.rows * self.config.cols;
+        let new_capacity = rows * cols;
+        if new_capacity >= old_capacity {
+            return None;
+        }
+        self.config.pages.iter().enumerate().find_map(|(page, group)| {
+            group
+                .items
+                .iter()
+                .enumerate()
+                .find(|(index, item)| {
+                    item.enabled && *index >= new_capacity && *index < old_capacity
+                })
+                .map(|(index, _)| (page, index))
+        })
+    }
+
+    fn adjust(
+        &mut self,
+        field: StepperField,
+        delta: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match field {
+            StepperField::Cols | StepperField::Rows => {
+                let mut rows = self.config.rows;
+                let mut cols = self.config.cols;
+                match field {
+                    StepperField::Cols => {
+                        cols = (cols as i32 + delta).clamp(1, 20) as usize;
+                    }
+                    StepperField::Rows => {
+                        rows = (rows as i32 + delta).clamp(1, 10) as usize;
+                    }
+                    _ => unreachable!(),
+                }
+                // Shrinking the grid must never hide an existing program.
+                if let Some((page, index)) = self.first_newly_hidden_program(rows, cols) {
+                    let name = self
+                        .config
+                        .pages
+                        .get(page)
+                        .map(|group| group.name.clone())
+                        .unwrap_or_default();
+                    let message = format!(
+                        "当前网格为 {} 行 x {} 列（{} 格）。\n\n分组“{}”的第 {} 格仍有程序，缩小到 {} 行 x {} 列（{} 格）后该程序将无处显示。\n\n请先移动或删除该程序，再缩小网格。",
+                        self.config.rows,
+                        self.config.cols,
+                        self.config.rows * self.config.cols,
+                        name,
+                        index + 1,
+                        rows,
+                        cols,
+                        rows * cols,
+                    );
+                    platform::log::write(&format!(
+                        "grid resize refused: {}x{} -> {}x{}, group {page} slot {index}",
+                        self.config.rows, self.config.cols, rows, cols
+                    ));
+                    platform::dialog::warn(window, "无法缩小网格", &message);
+                    self.set_status(
+                        format!(
+                            "无法缩小网格：分组“{}”第 {} 格仍有程序（需要至少 {} 格）",
+                            name,
+                            index + 1,
+                            index + 1
+                        ),
+                        true,
+                        cx,
+                    );
+                    return;
+                }
+                self.config.rows = rows;
+                self.config.cols = cols;
+            }
+            StepperField::HideDelay => {
+                self.config.hide_delay_ms =
+                    (self.config.hide_delay_ms as i32 + delta * 100).clamp(100, 3000) as u64;
+            }
+            StepperField::IconSize => {
+                self.config.icon_size =
+                    (self.config.icon_size as i32 + delta * 4).clamp(16, 48) as u32;
+            }
+            StepperField::LabelSize => {
+                self.config.label_size =
+                    (self.config.label_size as i32 + delta).clamp(8, 18) as u32;
+            }
+        }
+        self.mark_dirty(cx);
+    }
+
+    fn stepper(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        value: u64,
+        suffix: &'static str,
+        field: StepperField,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(34.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(TEXT))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .child(
+                        pill(SharedString::from(format!("{id}-minus")), "−", false)
+                            .on_click(cx.listener(move |this, _event, window, cx| {
+                                this.adjust(field, -1, window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .w(px(62.))
+                            .text_center()
+                            .text_size(px(12.))
+                            .text_color(rgb(TEXT))
+                            .child(SharedString::from(format!("{value}{suffix}"))),
+                    )
+                    .child(
+                        pill(SharedString::from(format!("{id}-plus")), "+", false)
+                            .on_click(cx.listener(move |this, _event, window, cx| {
+                                this.adjust(field, 1, window, cx);
+                            })),
+                    ),
+            )
+    }
+}
+
+/// Attaches a prepaint listener that records this row's bounds, then erases
+/// the element type so rows of different kinds share one queue.
+fn measure_row(
+    row: Stateful<Div>,
+    page: usize,
+    item: Option<usize>,
+    sink: Rc<RefCell<Vec<TreeRow>>>,
+) -> gpui::AnyElement {
+    // `on_children_prepainted` only exists on plain `Div`, so wrap the
+    // interactive row: the single child's bounds are the row's bounds.
+    div()
+        .on_children_prepainted(move |bounds, _window, _cx| {
+            let Some(bounds) = bounds.first().copied() else {
+                return;
+            };
+            let mut rows = sink.borrow_mut();
+            if rows.iter().any(|row| row.page == page && row.item == item) {
+                return;
+            }
+            rows.push(TreeRow {
+                page,
+                item,
+                bounds,
+            });
+        })
+        .child(row)
+        .into_any_element()
+}
+
+/// Insertion indicator drawn between rows while dragging. Three pixels tall so
+/// it reads as a real drop target rather than a stray divider.
+fn insertion_bar(accent: u32) -> Div {
+    div()
+        .h(px(3.))
+        .mx(px(3.))
+        .flex_shrink_0()
+        .rounded(px(1.5))
+        .bg(rgb(accent))
+}
+
+/// Rows in visual order. Prepaint listeners fire in tree order, which is not
+/// necessarily top-to-bottom, so every lookup sorts by Y first.
+fn rows_in_visual_order(rows: &[TreeRow]) -> Vec<TreeRow> {
+    let mut sorted = rows.to_vec();
+    sorted.sort_by(|a, b| {
+        a.bounds
+            .origin
+            .y
+            .partial_cmp(&b.bounds.origin.y)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    sorted
+}
+
+/// Finds the tree row under a window-space cursor position.
+fn hit_test_tree_row(rows: &[TreeRow], position: Point<Pixels>) -> Option<TreeRow> {
+    rows.iter()
+        .find(|row| {
+            position.y >= row.bounds.origin.y
+                && position.y <= row.bounds.origin.y + row.bounds.size.height
+        })
+        .cloned()
+}
+
+/// Resolves the drop slot for a dragged program: `(group, Some(item_index))`,
+/// where `item_index == group.items.len()` means "after the last program".
+fn resolve_item_drop(
+    rows: &[TreeRow],
+    position: Point<Pixels>,
+    _drag: &TreeItemDrag,
+) -> Option<(usize, Option<usize>)> {
+    let rows = rows_in_visual_order(rows);
+    if rows.is_empty() {
+        return None;
+    }
+
+    // Below every row: append to the last group.
+    let last_y = rows
+        .last()
+        .map(|row| row.bounds.origin.y + row.bounds.size.height)
+        .unwrap_or_default();
+    if position.y > last_y {
+        let page = rows
+            .iter()
+            .rev()
+            .find(|row| row.item.is_none())
+            .map(|row| row.page)?;
+        return Some((page, Some(usize::MAX)));
+    }
+
+    let target = rows.iter().find(|row| {
+        position.y >= row.bounds.origin.y
+            && position.y <= row.bounds.origin.y + row.bounds.size.height
+    })?;
+
+    match target.item {
+        // Inside a program row: top half inserts before, bottom half after.
+        Some(index) => {
+            let middle = target.bounds.origin.y + target.bounds.size.height / 2.0;
+            let slot = if position.y < middle { index } else { index + 1 };
+            Some((target.page, Some(slot)))
+        }
+        // On a group header: insert as its first program.
+        None => Some((target.page, Some(0))),
+    }
+}
+
+/// Resolves the drop slot for a dragged group: `(insert_slot, None)`.
+fn resolve_group_drop(
+    rows: &[TreeRow],
+    position: Point<Pixels>,
+    _drag: &TreeGroupDrag,
+) -> Option<(usize, Option<usize>)> {
+    let headers: Vec<TreeRow> = rows_in_visual_order(rows)
+        .into_iter()
+        .filter(|row| row.item.is_none())
+        .collect();
+    if headers.is_empty() {
+        return None;
+    }
+    // Compare against each header's midpoint: above the first midpoint means
+    // "insert at the very top", past the last one means "append".
+    let mut slot = headers.len();
+    for (index, row) in headers.iter().enumerate() {
+        let middle = row.bounds.origin.y + row.bounds.size.height / 2.0;
+        if position.y < middle {
+            slot = index;
+            break;
+        }
+    }
+    Some((slot, None))
+}
+
+fn card() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .bg(rgb(CARD))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .rounded(px(8.))
+        .p(px(10.))
+}
+
+fn pill(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    primary: bool,
+) -> Stateful<Div> {
+    let text: SharedString = text.into();
+    div()
+        .id(id)
+        .h(px(26.))
+        .px(px(9.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(rgb(if primary { ACCENT } else { BORDER }))
+        .bg(rgb(if primary { ACCENT } else { CARD }))
+        .text_size(px(11.))
+        .text_color(rgb(if primary { 0xFFFFFF } else { TEXT }))
+        .cursor_pointer()
+        .hover(move |style| style.bg(rgb(if primary { 0x0A6CCB } else { HOVER })))
+        .child(text)
+}
+
+fn section_title(title: &'static str) -> Div {
+    div()
+        .text_size(px(15.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgb(TEXT))
+        .child(title)
+}
+
+fn hint(text: impl Into<SharedString>) -> Div {
+    let text: SharedString = text.into();
+    div()
+        .text_size(px(11.))
+        .line_height(px(17.))
+        .text_color(rgb(MUTED))
+        .child(text)
+}
+
+fn field(label: &'static str, input: Entity<TextInput>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .mb(px(3.))
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(rgb(MUTED))
+                .child(label),
+        )
+        .child(input)
+}
+
+fn check_row(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    checked: bool,
+) -> Stateful<Div> {
+    let text: SharedString = text.into();
+    div()
+        .id(id)
+        .h(px(32.))
+        .px(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(HOVER)))
+        .child(
+            div()
+                .size(px(16.))
+                .rounded(px(3.))
+                .border_1()
+                .border_color(rgb(if checked { ACCENT } else { 0x8A8A8A }))
+                .bg(rgb(if checked { ACCENT } else { CARD }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.))
+                .text_color(rgb(0xFFFFFF))
+                .child(if checked { "✓" } else { "" }),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(TEXT))
+                .child(text),
+        )
+}
+
+impl Focusable for SettingsView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Clear drag state that survived a cancelled drag (e.g. Esc or a drop
+        // outside the tree) so no stale indicator stays on screen.
+        if !cx.has_active_drag()
+            && (self.drag_item.is_some() || self.drag_group.is_some() || self.tree_drop.is_some())
+        {
+            self.drag_item = None;
+            self.drag_group = None;
+            self.tree_drop = None;
+        }
+        // Row geometry is rebuilt below; prepaint listeners run *after* the
+        // parent's, so the parent must not clear the list itself.
+        self.tree_rows.borrow_mut().clear();
+        let sidebar = self.render_sidebar(cx);
+        let content = match self.tab {
+            SettingsTab::Pages => self.render_pages(cx),
+            SettingsTab::Clipboard => self.render_clipboard(cx),
+            SettingsTab::Clicks => self.render_clicks(cx),
+            SettingsTab::Edges => self.render_edges(cx),
+            SettingsTab::Display => self.render_display(cx),
+            SettingsTab::Appearance => self.render_appearance(cx),
+            SettingsTab::Design1 => self.render_design1(cx),
+            SettingsTab::Design2 => self.render_design2(cx),
+            SettingsTab::Other => self.render_other(cx),
+            other => self.render_placeholder(other),
+        };
+
+        let status_color = if self.status_error { DANGER } else { MUTED };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BG))
+            .font_family("Microsoft YaHei UI")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|_this, event: &KeyDownEvent, window, _cx| {
+                if event.keystroke.key == "escape" {
+                    window.remove_window();
+                }
+            }))
+            .child(
+                div()
+                    .h(px(56.))
+                    .px(px(20.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT))
+                                    .child("claunch2 选项"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(MUTED))
+                                    .child("分组、程序、外观与窗口行为；保存后立即刷新面板"),
+                            ),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .child("v0.16.3"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_row()
+                    .overflow_hidden()
+                    .child(sidebar)
+                    .child(
+                        div()
+                            .id("settings-content")
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .p(px(10.))
+                            .child(content),
+                    ),
+            )
+            .child(
+                div()
+                    .h(px(54.))
+                    .px(px(18.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(rgb(status_color))
+                            .child(self.status.clone()),
+                    )
+                    .child(
+                        pill("settings-reload", "重新加载", false)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.reload(cx);
+                            })),
+                    )
+                    .child(
+                        pill("settings-close", "关闭", false)
+                            .on_click(cx.listener(|_this, _event, window, _cx| {
+                                window.remove_window();
+                            })),
+                    )
+                    .child(
+                        pill("settings-save", "保存并应用", true)
+                            .on_click(cx.listener(|this, _event, window, cx| {
+                                this.save(window, cx);
+                            })),
+                    ),
+            )
+    }
+}
+
+/// Estimated rendered width of a short label at `font_size`, counting CJK
+/// glyphs as full-width and everything else as roughly half-width.
+fn text_width(text: &str, font_size: f32) -> f32 {
+    text.chars()
+        .map(|ch| {
+            let wide = !ch.is_ascii();
+            if wide { font_size } else { font_size * 0.55 }
+        })
+        .sum()
+}
+
+/// Sidebar width derived from the longest category name: text plus the active
+/// marker, the gap after it, and the row's margins and padding.
+fn sidebar_width() -> f32 {
+    const FONT: f32 = 12.0;
+    const MARKER: f32 = 3.0;
+    const GAP: f32 = 7.0;
+    const ROW_PADDING: f32 = 7.0 * 2.0;
+    const ROW_MARGIN: f32 = 8.0 * 2.0;
+    // A couple of pixels of slack so a glyph is never clipped.
+    const SLACK: f32 = 6.0;
+    let widest = SettingsTab::ALL
+        .iter()
+        .map(|tab| text_width(tab.label(), FONT))
+        .fold(0.0_f32, f32::max);
+    (widest + MARKER + GAP + ROW_PADDING + ROW_MARGIN + SLACK).ceil()
+}
+
+impl SettingsView {
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        // No section heading: the list is self-explanatory. The column is only
+        // as wide as the longest category name needs.
+        let mut column = div()
+            .id("settings-sidebar")
+            .w(px(sidebar_width()))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(SIDEBAR))
+            .border_r_1()
+            .border_color(rgb(BORDER))
+            .py(px(8.))
+            .overflow_y_scroll();
+
+        for tab in SettingsTab::ALL {
+            let active = tab == self.tab;
+            column = column.child(
+                div()
+                    .id(SharedString::from(format!("settings-tab-{}", tab.label())))
+                    .h(px(28.))
+                    .mx(px(8.))
+                    .px(px(7.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(4.))
+                    .bg(rgb(if active { ACCENT_LIGHT } else { SIDEBAR }))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(HOVER)))
+                    .child(
+                        div()
+                            .w(px(3.))
+                            .h(px(15.))
+                            .rounded(px(2.))
+                            .bg(rgb(if active { ACCENT } else { SIDEBAR })),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(if active { ACCENT } else { TEXT }))
+                            .child(tab.label()),
+                    )
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.select_tab(tab, cx);
+                    })),
+            );
+        }
+        column
+    }
+
+    /// Label above an input, plus a "浏览..." button that writes the picked
+    /// path into `target`.
+    fn browse_field(
+        &self,
+        label: &'static str,
+        input: Entity<TextInput>,
+        id: &'static str,
+        dialog_title: &'static str,
+        target: BrowseTarget,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .mb(px(3.))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(MUTED))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().flex_1().child(input))
+                    .child(
+                        pill(id, "浏览...", false).on_click(cx.listener(
+                            move |this, _event, window, cx| {
+                                let Some(path) =
+                                    platform::dialog::pick_file(window, dialog_title)
+                                else {
+                                    return;
+                                };
+                                let text = path.to_string_lossy().to_string();
+                                let field = match target {
+                                    BrowseTarget::Command => &this.item_command,
+                                    BrowseTarget::Icon => &this.item_icon,
+                                };
+                                field.update(cx, |input, cx| input.set_text(text, cx));
+                            },
+                        )),
+                    ),
+            )
+    }
+
+    fn render_clipboard(&self, cx: &mut Context<Self>) -> Div {
+        let db_path = platform::clipboard::db_path_for_ui();
+        card()
+            .gap(px(3.))
+            .child(section_title("剪贴板历史"))
+            .child(hint(
+                "参考 LumaShot 的历史剪贴板功能：记录复制到剪贴板的文本和文件列表，按 Windows 原生习惯从新到旧显示。",
+            ))
+            .child(div().h(px(3.)))
+            .child(
+                check_row(
+                    "clipboard-enabled",
+                    "启用剪贴板历史并接管 Win+V",
+                    self.config.clipboard_enabled,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.config.clipboard_enabled = !this.config.clipboard_enabled;
+                    this.mark_dirty(cx);
+                })),
+            )
+            .child(
+                check_row(
+                    "clipboard-persist",
+                    "退出后保留历史（SQLite）",
+                    self.config.clipboard_persist,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.config.clipboard_persist = !this.config.clipboard_persist;
+                    this.mark_dirty(cx);
+                })),
+            )
+            .child(div().h(px(3.)))
+            .child(section_title("最多保留"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(3.))
+                    .child(
+                        pill("clipboard-limit-20", "20", self.config.clipboard_max_entries == 20)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.config.clipboard_max_entries = 20;
+                                this.mark_dirty(cx);
+                            })),
+                    )
+                    .child(
+                        pill("clipboard-limit-50", "50", self.config.clipboard_max_entries == 50)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.config.clipboard_max_entries = 50;
+                                this.mark_dirty(cx);
+                            })),
+                    )
+                    .child(
+                        pill("clipboard-limit-100", "100", self.config.clipboard_max_entries == 100)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.config.clipboard_max_entries = 100;
+                                this.mark_dirty(cx);
+                            })),
+                    )
+                    .child(
+                        pill("clipboard-limit-200", "200", self.config.clipboard_max_entries == 200)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.config.clipboard_max_entries = 200;
+                                this.mark_dirty(cx);
+                            })),
+                    ),
+            )
+            .child(div().h(px(3.)))
+            .child(hint(format!(
+                "按 Win+V 打开历史面板；点击记录即可重新复制。当前数据库：{}",
+                db_path.display()
+            )))
+            .child(
+                pill("clipboard-clear", "清空剪贴板历史", false)
+                    .text_color(rgb(DANGER))
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        platform::clipboard::clear();
+                        this.set_status("剪贴板历史已清空", false, cx);
+                    })),
+            )
+    }
+
+    fn render_clicks(&self, cx: &mut Context<Self>) -> Div {
+        card()
+            .gap(px(3.))
+            .child(section_title("点击功能"))
+            .child(hint(
+                "对应原版 Clicks。当前版本只保留实用的底边点击和离开隐藏；悬停不会自动弹出。",
+            ))
+            .child(div().h(px(3.)))
+            .child(
+                check_row(
+                    "click-edge",
+                    "屏幕底边左键点击显示面板",
+                    self.config.edge_click,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.config.edge_click = !this.config.edge_click;
+                    this.mark_dirty(cx);
+                })),
+            )
+            .child(
+                check_row(
+                    "click-autohide",
+                    "鼠标离开面板后自动隐藏",
+                    self.config.auto_hide,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.config.auto_hide = !this.config.auto_hide;
+                    this.mark_dirty(cx);
+                })),
+            )
+            .child(
+                self.stepper(
+                    "click-hide-delay",
+                    "隐藏延迟",
+                    self.config.hide_delay_ms,
+                    " ms",
+                    StepperField::HideDelay,
+                    cx,
+                ),
+            )
+            .child(
+                check_row(
+                    "click-pinned",
+                    "固定面板（超时后不自动隐藏）",
+                    self.config.pinned,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.toggle_pinned(cx);
+                })),
+            )
+            .child(hint(
+                "勾选固定后，鼠标离开或等待超时都不会自动隐藏；Esc 和标题栏 × 仍可关闭。",
+            ))
+            .child(div().h(px(3.)))
+            .child(hint(
+                "托盘“显示面板”、再次运行 exe、标题栏“设置”仍然可用；关闭底边点击不会影响它们。",
+            ))
+    }
+
+    fn render_edges(&self, cx: &mut Context<Self>) -> Div {
+        card()
+            .gap(px(3.))
+            .child(section_title("屏幕边缘"))
+            .child(hint(
+                "原版支持四边、四角以及按住鼠标键触发。当前版本先实现最常用的屏幕底边。",
+            ))
+            .child(div().h(px(3.)))
+            .child(
+                check_row(
+                    "edge-enabled",
+                    "启用屏幕底边点击",
+                    self.config.edge_click,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.config.edge_click = !this.config.edge_click;
+                    this.mark_dirty(cx);
+                })),
+            )
+            .child(
+                check_row(
+                    "edge-autohide",
+                    "鼠标离开后隐藏",
+                    self.config.auto_hide,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.config.auto_hide = !this.config.auto_hide;
+                    this.mark_dirty(cx);
+                })),
+            )
+            .child(
+                self.stepper(
+                    "edge-hide-delay",
+                    "离开后的隐藏延迟",
+                    self.config.hide_delay_ms,
+                    " ms",
+                    StepperField::HideDelay,
+                    cx,
+                ),
+            )
+            .child(div().h(px(3.)))
+            .child(hint(
+                "触发区域：屏幕最底部 3px。弹出位置：紧贴屏幕底部（覆盖任务栏区域），并跟随鼠标水平居中。",
+            ))
+            .child(hint(
+                "底边点击目前仍会传给任务栏；请点击底边空白处，避免点中任务栏按钮。面板显示后会覆盖任务栏底部区域。",
+            ))
+    }
+
+    fn render_display(&self, cx: &mut Context<Self>) -> Div {
+        let width = self.config.cols.max(1) as f32 * 48.0 + 3.0;
+        let icon = self.config.icon_size.clamp(16, 48) as f32;
+        let label = self.config.label_size.clamp(8, 18) as f32;
+        let tile_h = tile_height(icon, label, self.config.show_labels);
+        let height = 18.0 + 25.0 + self.config.rows.max(1) as f32 * tile_h + 3.0;
+        card()
+            .gap(px(3.))
+            .child(section_title("显示与尺寸"))
+            .child(hint("对应原版 Display / Design 2 的核心部分。"))
+            .child(div().h(px(3.)))
+            .child(field("面板标题", self.caption_input.clone()))
+            .child(
+                check_row(
+                    "display-topmost",
+                    "始终置顶",
+                    self.config.always_on_top,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.config.always_on_top = !this.config.always_on_top;
+                    this.mark_dirty(cx);
+                })),
+            )
+            .child(div().h(px(3.)))
+            .child(section_title("网格"))
+            .child(
+                self.stepper(
+                    "display-cols",
+                    "列数",
+                    self.config.cols as u64,
+                    "",
+                    StepperField::Cols,
+                    cx,
+                ),
+            )
+            .child(
+                self.stepper(
+                    "display-rows",
+                    "行数",
+                    self.config.rows as u64,
+                    "",
+                    StepperField::Rows,
+                    cx,
+                ),
+            )
+            .child(div().h(px(3.)))
+            .child(hint(format!(
+                "当前窗口约 {width:.0} × {height:.0} 逻辑像素（100% DPI）。"
+            )))
+            .child(hint(
+                "按钮宽度固定 48px；按钮高度会随图标/标签尺寸自动调整。尺寸在“设计 2”中修改。",
+            ))
+    }
+
+    fn render_appearance(&self, cx: &mut Context<Self>) -> Div {
+        let current = self.config.theme.clone();
+        let selected_theme = crate::theme::by_id(&current);
+        let mut light = div().flex().flex_wrap().gap(px(3.));
+        let mut dark = div().flex().flex_wrap().gap(px(3.));
+
+        for t in crate::theme::ALL {
+            let selected = t.id == current;
+            let chip = div()
+                .id(SharedString::from(format!("theme-{}", t.id)))
+                .w(px(166.))
+                .h(px(62.))
+                .p(px(7.))
+                .flex()
+                .items_center()
+                .gap(px(3.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(rgb(if selected { ACCENT } else { BORDER }))
+                .bg(rgb(if selected { ACCENT_LIGHT } else { CARD }))
+                .cursor_pointer()
+                .hover(move |style| style.bg(rgb(if selected { ACCENT_LIGHT } else { HOVER })))
+                .child(
+                    div()
+                        .w(px(42.))
+                        .h(px(42.))
+                        .rounded(px(4.))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .bg(rgb(t.frame))
+                        .border_1()
+                        .border_color(rgb(t.border()))
+                        .child(div().h(px(9.)).bg(rgb(t.popup)))
+                        .child(div().flex_1().bg(rgb(t.card)))
+                        .child(div().h(px(5.)).bg(rgb(t.accent))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(TEXT))
+                                .child(t.name),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(rgb(MUTED))
+                                .child(if t.dark { "深色" } else { "浅色" }),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    if this.config.theme == t.id {
+                        return;
+                    }
+                    this.config.theme = t.id.to_string();
+                    this.dirty = true;
+                    this.set_status(
+                        format!("已选择主题：{}；保存并应用后生效", t.name),
+                        false,
+                        cx,
+                    );
+                }));
+
+            if t.dark {
+                dark = dark.child(chip);
+            } else {
+                light = light.child(chip);
+            }
+        }
+
+        card()
+            .gap(px(3.))
+            .child(section_title("外观主题"))
+            .child(hint(
+                "参考 Winc 的 8 套内置配色。主题会应用到面板的背景、标签、文字、悬停和拖放高亮；设置窗口保持浅色，便于编辑。",
+            ))
+            .child(div().h(px(2.)))
+            .child(section_title("浅色主题"))
+            .child(light)
+            .child(div().h(px(3.)))
+            .child(section_title("深色主题"))
+            .child(dark)
+            .child(div().h(px(3.)))
+            .child(hint(format!(
+                "当前主题：{}（{}）。选择后点击底部“保存并应用”生效。",
+                selected_theme.name, selected_theme.id
+            )))
+            .child(div().h(px(3.)))
+            .child(section_title("皮肤文件"))
+            .child(hint(
+                "原“皮肤”页已合并到这里：当前版本不加载原版 CLaunch 的 skin.xml，内置配色主题就是当前唯一的皮肤来源。",
+            ))
+            .child(hint(
+                "skin.xml / PNG 九宫格、透明度、经典/现代皮肤解析将在后续版本扩展到此页。",
+            ))
+    }
+
+    fn render_design1(&self, _cx: &mut Context<Self>) -> Div {
+        card()
+            .gap(px(3.))
+            .child(section_title("窗口框架"))
+            .child(hint("对应原版 Design 1。当前使用固定值，后续由皮肤系统接管。"))
+            .child(div().h(px(3.)))
+            .child(info_row("标题栏高度", "18 px"))
+            .child(info_row("标签栏高度", "22 px"))
+            .child(info_row("面板背景", "#F3F3F3"))
+            .child(info_row("圆角", "Windows 11 DWM 圆角"))
+            .child(info_row("边框", "1 px #E2E2E2"))
+            .child(div().h(px(3.)))
+            .child(hint(
+                "标题栏文字、字体、阴影、透明度和渐变背景将在皮肤/设计页面完整实现。",
+            ))
+    }
+
+    fn render_design2(&self, cx: &mut Context<Self>) -> Div {
+        let icon = self.config.icon_size.clamp(16, 48);
+        let label = self.config.label_size.clamp(8, 18);
+        let tile_h = tile_height(icon as f32, label as f32, self.config.show_labels);
+        card()
+            .gap(px(3.))
+            .child(section_title("标签与按钮"))
+            .child(hint(
+                "对应原版 Design 2。按钮宽度固定为 48px，高度随图标和标签尺寸自动调整。",
+            ))
+            .child(div().h(px(3.)))
+            .child(
+                self.stepper(
+                    "design-cols",
+                    "列数",
+                    self.config.cols as u64,
+                    "",
+                    StepperField::Cols,
+                    cx,
+                ),
+            )
+            .child(
+                self.stepper(
+                    "design-rows",
+                    "行数",
+                    self.config.rows as u64,
+                    "",
+                    StepperField::Rows,
+                    cx,
+                ),
+            )
+            .child(
+                self.stepper(
+                    "design-icon",
+                    "图标大小",
+                    icon as u64,
+                    " px",
+                    StepperField::IconSize,
+                    cx,
+                ),
+            )
+            .child(
+                self.stepper(
+                    "design-label",
+                    "标签字号",
+                    label as u64,
+                    " px",
+                    StepperField::LabelSize,
+                    cx,
+                ),
+            )
+            .child(
+                check_row("design-labels", "显示程序文字", self.config.show_labels)
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.config.show_labels = !this.config.show_labels;
+                        this.mark_dirty(cx);
+                    })),
+            )
+            .child(div().h(px(3.)))
+            .child(info_row("按钮尺寸", format!("48 × {tile_h:.0}")))
+            .child(info_row(
+                "图标尺寸",
+                format!("{icon} px（64px Shell 源图）"),
+            ))
+            .child(info_row(
+                "标签字体",
+                if self.config.show_labels {
+                    format!("SimSun {label} px")
+                } else {
+                    "隐藏".to_string()
+                },
+            ))
+            .child(info_row("标签行数", "单行，居中，超长截断"))
+            .child(div().h(px(3.)))
+            .child(hint(
+                "修改后点“保存并应用”，面板会重新计算窗口高度。",
+            ))
+    }
+
+    fn render_pages(&self, cx: &mut Context<Self>) -> Div {
+        let pages = self.config.pages.clone();
+        let selected_page = self.selected_page.min(pages.len().saturating_sub(1));
+        let page = pages.get(selected_page).cloned();
+        let items = page
+            .as_ref()
+            .map(|page| page.items.clone())
+            .unwrap_or_default();
+        let selected_item = self.selected_item.filter(|index| *index < items.len());
+        let item = selected_item.and_then(|index| items.get(index).cloned());
+
+        // Group drag collapses every expansion so only group-level rows are
+        // visible while reordering groups.
+        let group_dragging = self.drag_group.is_some();
+        let drop_slot = self.tree_drop;
+        let rows_sink = self.tree_rows.clone();
+        let settings_weak = cx.weak_entity();
+
+        let mut tree = div()
+            .relative()
+            .flex_1()
+            .min_w(px(0.))
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .p(px(2.))
+            .id("page-item-tree")
+            .overflow_y_scroll()
+            .on_mouse_up(MouseButton::Right, cx.listener(
+                |this, event: &gpui::MouseUpEvent, window, cx| {
+                    let rows = this.tree_rows.borrow().clone();
+                    let target = hit_test_tree_row(&rows, event.position)
+                        .map(|row| (row.page, row.item));
+                    // A right click on a group header row also selects it, so
+                    // "新建程序" and "删除分组" act on what the user pointed at.
+                    match target {
+                        Some((page, Some(index))) => {
+                            if page < this.config.pages.len() {
+                                this.selected_page = page;
+                                this.selected_item = Some(index);
+                            }
+                        }
+                        Some((page, None)) => {
+                            if page < this.config.pages.len() {
+                                this.selected_page = page;
+                                this.selected_item = None;
+                            }
+                        }
+                        None => {}
+                    }
+                    let kind = match target {
+                        Some((_, Some(_))) => platform::menu::TreeMenuKind::Program,
+                        Some((_, None)) => platform::menu::TreeMenuKind::Group,
+                        None => platform::menu::TreeMenuKind::Empty,
+                    };
+                    let Some(action) = platform::menu::show_tree_menu(window, kind) else {
+                        return;
+                    };
+                    this.handle_tree_menu(kind, target, action, window, cx);
+                },
+            ));
+
+        // Rows in visual order. Each real row carries a prepaint listener that
+        // records its bounds, so drops can be resolved from the cursor.
+        let mut row_specs: Vec<gpui::AnyElement> = Vec::new();
+
+        for (page_index, page_cfg) in pages.iter().enumerate() {
+            let expanded = !group_dragging
+                && self
+                    .expanded_pages
+                    .get(page_index)
+                    .copied()
+                    .unwrap_or(false);
+            let active_page = page_index == selected_page;
+            let page_name = page_cfg.name.clone();
+            let active_count = page_cfg.items.iter().filter(|item| item.enabled).count();
+            let group_drag_name = page_name.clone();
+            let group_weak = settings_weak.clone();
+
+            // Destination group gets a visible box so the drop target is
+            // obvious even before the insertion bar is read.
+            let is_drop_target = drop_slot.is_some_and(|(slot_page, _)| slot_page == page_index)
+                && (self.drag_item.is_some() || self.drag_group.is_some());
+            let mut group_row = div()
+                .id(SharedString::from(format!("group-{page_index}")))
+                .h(px(28.))
+                .px(px(6.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .rounded(px(4.))
+                .bg(rgb(if is_drop_target {
+                    ACCENT_LIGHT
+                } else if active_page && !group_dragging {
+                    ACCENT_LIGHT
+                } else {
+                    CARD
+                }))
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(HOVER)));
+            if is_drop_target {
+                group_row = group_row.border_1().border_color(rgb(ACCENT));
+            }
+            if self.drag_group == Some(page_index) {
+                group_row = group_row.opacity(0.5);
+            }
+            group_row = group_row
+                .child(
+                    div()
+                        .w(px(12.))
+                        .flex_shrink_0()
+                        .text_size(px(10.))
+                        .text_color(rgb(MUTED))
+                        .child(if group_dragging {
+                            "≡"
+                        } else if expanded {
+                            "▾"
+                        } else {
+                            "▸"
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(rgb(if active_page { ACCENT } else { TEXT }))
+                        .child(SharedString::from(page_name)),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(9.))
+                        .text_color(rgb(MUTED))
+                        .child(SharedString::from(format!("{active_count}"))),
+                )
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.toggle_tree_page(page_index, cx);
+                }))
+                .on_drag(
+                    TreeGroupDrag {
+                        index: page_index,
+                        name: group_drag_name.clone(),
+                    },
+                    move |drag, position, _window, cx| {
+                        let index = drag.index;
+                        let name = drag.name.clone();
+                        group_weak
+                            .update(cx, |this, cx| {
+                                this.commit_editors(cx);
+                                this.drag_group = Some(index);
+                                this.drag_item = None;
+                                this.tree_drop = Some((index, None));
+                                cx.notify();
+                            })
+                            .ok();
+                        cx.new(|_| TreeDragPreview {
+                            label: name,
+                            position,
+                            accent: ACCENT,
+                            text: TEXT,
+                            card: CARD,
+                        })
+                    },
+                );
+            row_specs.push(measure_row(group_row, page_index, None, rows_sink.clone()));
+
+            // Insertion bar above this group.
+            if let Some((slot_page, None)) = drop_slot
+                && slot_page == page_index
+            {
+                row_specs.push(insertion_bar(ACCENT).into_any_element());
+            }
+
+            if expanded {
+                let mut visible = 0;
+                let last_visible = page_cfg
+                    .items
+                    .iter()
+                    .rposition(|item| item.enabled)
+                    .unwrap_or(0);
+                for (item_index, item_cfg) in page_cfg.items.iter().enumerate() {
+                    if !item_cfg.enabled {
+                        continue;
+                    }
+                    visible += 1;
+                    let active_item = active_page && selected_item == Some(item_index);
+                    let is_dragged = self.drag_item == Some((page_index, item_index));
+                    let drag_label = item_cfg.label.clone();
+                    let item_weak = settings_weak.clone();
+                    if let Some((slot_page, Some(slot_item))) = drop_slot
+                        && slot_page == page_index
+                        && slot_item == item_index
+                    {
+                        row_specs.push(insertion_bar(ACCENT).into_any_element());
+                    }
+                    let mut item_row = div()
+                        .id(SharedString::from(format!(
+                            "item-{page_index}-{item_index}"
+                        )))
+                        .h(px(32.))
+                        .pl(px(24.))
+                        .pr(px(6.))
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .gap(px(1.))
+                        .rounded(px(4.))
+                        .bg(rgb(if active_item { ACCENT_LIGHT } else { CARD }))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(rgb(HOVER)));
+                    if is_dragged {
+                        item_row = item_row.opacity(0.5);
+                    }
+                    item_row = item_row
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .max_w_full()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(rgb(if active_item { ACCENT } else { TEXT }))
+                                .child(SharedString::from(item_cfg.label.clone())),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .max_w_full()
+                                .truncate()
+                                .text_size(px(9.))
+                                .text_color(rgb(MUTED))
+                                .child(SharedString::from(if item_cfg.command.is_empty() {
+                                    "（未设置命令）".to_string()
+                                } else {
+                                    item_cfg.command.clone()
+                                })),
+                        )
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            this.select_tree_item(page_index, item_index, cx);
+                        }))
+                        .on_drag(
+                            TreeItemDrag {
+                                page: page_index,
+                                index: item_index,
+                                label: drag_label,
+                            },
+                            move |drag, position, _window, cx| {
+                                let page = drag.page;
+                                let index = drag.index;
+                                let label = drag.label.clone();
+                                item_weak
+                                    .update(cx, |this, cx| {
+                                        this.commit_editors(cx);
+                                        this.drag_item = Some((page, index));
+                                        this.drag_group = None;
+                                        this.tree_drop = Some((page, Some(index)));
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                cx.new(|_| TreeDragPreview {
+                                    label,
+                                    position,
+                                    accent: ACCENT,
+                                    text: TEXT,
+                                    card: CARD,
+                                })
+                            },
+                        );
+                    row_specs.push(measure_row(
+                        item_row,
+                        page_index,
+                        Some(item_index),
+                        rows_sink.clone(),
+                    ));
+                }
+                if visible == 0 && !group_dragging {
+                    row_specs.push(
+                        div()
+                            .h(px(20.))
+                            .pl(px(24.))
+                            .text_size(px(10.))
+                            .text_color(rgb(MUTED))
+                            .child("（空分组）")
+                            .into_any_element(),
+                    );
+                }
+                // Trailing insertion slot after the last program.
+                if let Some((slot_page, Some(slot_item))) = drop_slot
+                    && slot_page == page_index
+                    && slot_item > last_visible
+                {
+                    row_specs.push(insertion_bar(ACCENT).into_any_element());
+                }
+            }
+        }
+
+        for row in row_specs {
+            tree = tree.child(row);
+        }
+
+        // Trailing insertion slot for "drop after the last group".
+        if drop_slot.is_some_and(|(slot, item)| item.is_none() && slot >= pages.len()) {
+            tree = tree.child(insertion_bar(ACCENT));
+        }
+
+        // Empty area below the tree: right click creates a group.
+        tree = tree.child(div().id("tree-blank").flex_1().min_h(px(24.)));
+
+        tree = tree
+            .can_drop(|value, _, _| {
+                value.downcast_ref::<TreeItemDrag>().is_some()
+                    || value.downcast_ref::<TreeGroupDrag>().is_some()
+            })
+            .on_drag_move::<TreeItemDrag>(cx.listener(
+                |this, event: &gpui::DragMoveEvent<TreeItemDrag>, _window, cx| {
+                    let Some(drag) = event.dragged_item().downcast_ref::<TreeItemDrag>() else {
+                        return;
+                    };
+                    // Hovering a collapsed group expands it, so a program can
+                    // be dropped at any position inside that group.
+                    let rows = this.tree_rows.borrow().clone();
+                    let hovered_group = hit_test_tree_row(&rows, event.event.position)
+                        .filter(|row| row.item.is_none())
+                        .map(|row| row.page);
+                    if let Some(page) = hovered_group
+                        && this.expanded_pages.get(page).copied() != Some(true)
+                    {
+                        // Reveal the hovered group so its programs become drop
+                        // targets, without collapsing the others.
+                        this.expanded_pages.resize(this.config.pages.len(), false);
+                        if let Some(slot) = this.expanded_pages.get_mut(page) {
+                            *slot = true;
+                        }
+                        platform::log::write(&format!(
+                            "tree drag: revealed group {page} while dragging program"
+                        ));
+                        cx.notify();
+                    }
+                    let slot = resolve_item_drop(&rows, event.event.position, drag);
+                    if this.tree_drop != slot {
+                        platform::log::write(&format!(
+                            "tree drag: program {}:{} -> slot {slot:?}",
+                            drag.page, drag.index
+                        ));
+                        this.tree_drop = slot;
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_drag_move::<TreeGroupDrag>(cx.listener(
+                |this, event: &gpui::DragMoveEvent<TreeGroupDrag>, _window, cx| {
+                    let Some(drag) = event.dragged_item().downcast_ref::<TreeGroupDrag>() else {
+                        return;
+                    };
+                    let rows = this.tree_rows.borrow().clone();
+                    let slot = resolve_group_drop(&rows, event.event.position, drag);
+                    if this.tree_drop != slot {
+                        platform::log::write(&format!(
+                            "tree drag: group {} -> slot {slot:?}",
+                            drag.index
+                        ));
+                        this.tree_drop = slot;
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_drop(cx.listener(|this, drag: &TreeItemDrag, window, cx| {
+                // Prefer the slot resolved during the drag; fall back to the
+                // drop position so a release without a final move still works.
+                let slot = this.tree_drop.or_else(|| {
+                    let rows = this.tree_rows.borrow().clone();
+                    resolve_item_drop(&rows, window.mouse_position(), drag)
+                });
+                platform::log::write(&format!(
+                    "tree drop: program {}:{} at slot {slot:?}",
+                    drag.page, drag.index
+                ));
+                this.drag_item = None;
+                this.drag_group = None;
+                this.tree_drop = None;
+                let Some((page, Some(item))) = slot else {
+                    cx.notify();
+                    return;
+                };
+                let item = if item == usize::MAX {
+                    this.config.pages.get(page).map(|g| g.items.len()).unwrap_or(0)
+                } else {
+                    item
+                };
+                this.move_item_to(drag.page, drag.index, page, item, cx);
+            }))
+            .on_drop(cx.listener(|this, drag: &TreeGroupDrag, window, cx| {
+                let slot = this.tree_drop.or_else(|| {
+                    let rows = this.tree_rows.borrow().clone();
+                    resolve_group_drop(&rows, window.mouse_position(), drag)
+                });
+                platform::log::write(&format!(
+                    "tree drop: group {} at slot {slot:?}",
+                    drag.index
+                ));
+                this.drag_item = None;
+                this.drag_group = None;
+                this.tree_drop = None;
+                let Some((page, None)) = slot else {
+                    cx.notify();
+                    return;
+                };
+                this.move_group_to(drag.index, page, cx);
+            }));
+
+        let tree_card = card()
+            .w(px(286.))
+            // `flex_shrink_0` alone is not enough: a flex item's automatic
+            // minimum width is its min-content width, so a long path or label
+            // would stretch the tree and shift everything to its right.
+            // Clamp all three sizes and clip instead.
+            .min_w(px(286.))
+            .max_w(px(286.))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .h_full()
+            .gap(px(3.))
+            .child(section_title("分组和程序"))
+            .child(tree)
+            .child(hint(format!(
+                "右键空白处新建分组；右键分组可新建/删除程序或删除分组；拖动可调整位置。面板每组显示前 {} 个程序。",
+                self.config.cols * self.config.rows
+            )));
+
+        let editor = if selected_item.is_none() {
+            card()
+                .id("group-editor")
+                .flex_1()
+                .gap(px(3.))
+                .overflow_y_scroll()
+                .child(section_title("分组属性"))
+                .child(hint(
+                    "分组对应面板上的一个标签页。右键左侧分组可新建程序；拖动分组或程序可调整顺序。",
+                ))
+                .child(div().h(px(3.)))
+                .child(field("分组名称", self.page_name.clone()))
+                .child(hint(format!(
+                    "当前分组包含 {} 个程序。",
+                    page.as_ref()
+                        .map(|page| page.items.iter().filter(|item| item.enabled).count())
+                        .unwrap_or(0)
+                )))
+        } else if let Some(item) = item {
+            card()
+                .id("program-editor")
+                .flex_1()
+                .gap(px(3.))
+                .overflow_y_scroll()
+                .child(section_title("程序属性"))
+                .child(hint("修改后点“保存程序”写入草稿，再点底部“保存并应用”。"))
+                .child(div().h(px(3.)))
+                .child(field("名称", self.item_label.clone()))
+                .child(
+                    self.browse_field(
+                        "命令 / 路径",
+                        self.item_command.clone(),
+                        "item-browse-command",
+                        "选择程序文件",
+                        BrowseTarget::Command,
+                        cx,
+                    )
+                )
+                .child(field("参数", self.item_args.clone()))
+                .child(field("工作目录", self.item_workdir.clone()))
+                .child(self.browse_field(
+                    "图标",
+                    self.item_icon.clone(),
+                    "item-browse-icon",
+                    "选择图标文件",
+                    BrowseTarget::Icon,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            pill("item-save", "保存程序", true)
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    this.save_item(cx);
+                                })),
+                        )
+                        .child(
+                            pill("item-reset", "还原", false)
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    this.reset_item(cx);
+                                })),
+                        ),
+                )
+                .child(div().h(px(3.)))
+                .child(hint(format!(
+                    "当前命令：{}",
+                    if item.command.is_empty() {
+                        "（空）"
+                    } else {
+                        item.command.as_str()
+                    }
+                )))
+        } else {
+            card()
+                .id("item-empty")
+                .flex_1()
+                .justify_center()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .child("从左侧分组/程序树选择一个程序，或右键分组新建程序。"),
+                )
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_row()
+            .gap(px(3.))
+            .child(tree_card)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(editor),
+            )
+    }
+
+    fn render_other(&self, cx: &mut Context<Self>) -> Div {
+        let config_path = config::config_path().display().to_string();
+        let log_path = platform::log::log_path().display().to_string();
+        card()
+            .gap(px(3.))
+            .child(section_title("配置文件"))
+            .child(hint(
+                "配置文件为 JSON，位于程序所在目录（claunch2.exe 旁边）。首次启动会从 %APPDATA%\\CLaunchClone 迁移旧配置；保存后会自动通知面板重新加载。",
+            ))
+            .child(div().h(px(3.)))
+            .child(
+                div()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(4.))
+                    .bg(rgb(0xF7F7F7))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .text_size(px(11.))
+                    .text_color(rgb(TEXT))
+                    .child(SharedString::from(config_path)),
+            )
+            .child(div().h(px(3.)))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(3.))
+                    .child(
+                        pill("other-open", "打开配置文件夹", false)
+                            .on_click(cx.listener(|this, _event, _window, _cx| {
+                                this.open_config_folder();
+                            })),
+                    )
+                    .child(
+                        pill("other-import", "导入 CLaunch.ini", false)
+                            .on_click(cx.listener(|this, _event, window, cx| {
+                                this.import_claunch_ini(window, cx);
+                            })),
+                    )
+                    .child(
+                        pill("other-backup", "备份配置", false)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.backup(cx);
+                            })),
+                    )
+                    .child(
+                        pill("other-reload", "重新加载", false)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.reload(cx);
+                            })),
+                    )
+                    .child(
+                        pill("other-log", "打开日志", false)
+                            .on_click(cx.listener(|this, _event, _window, _cx| {
+                                this.open_log();
+                            })),
+                    ),
+            )
+            .child(div().h(px(3.)))
+            .child(section_title("关于"))
+            .child(info_row("程序", "claunch2 v0.16.3"))
+            .child(info_row("参考", "CLaunch 4.2.6.0 (Pyonkichi)"))
+            .child(info_row("UI", "Rust + GPUI / DirectComposition"))
+            .child(info_row("日志", log_path))
+            .child(div().h(px(3.)))
+            .child(hint(
+                "当前已实现：分组/程序树与拖动排序、程序参数与路径浏览、显示行列与置顶、外观主题、图标右键菜单、底边点击、自动隐藏、配置热重载。",
+            ))
+    }
+
+    fn render_placeholder(&self, tab: SettingsTab) -> Div {
+        card()
+            .gap(px(3.))
+            .child(section_title(tab.label()))
+            .child(hint(tab.description()))
+            .child(div().h(px(3.)))
+            .child(
+                div()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(4.))
+                    .bg(rgb(0xFFF8E7))
+                    .border_1()
+                    .border_color(rgb(0xF0D9A8))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(0x6B4E00))
+                            .child("此页尚未实现。"),
+                    ),
+            )
+            .child(div().h(px(3.)))
+            .child(hint(
+                "已实现的核心配置在“分组和程序”“显示”“外观”“点击”“边缘”“其他”中。",
+            ))
+    }
+}
+
+fn info_row(label: &'static str, value: impl Into<SharedString>) -> Div {
+    let value: SharedString = value.into();
+    div()
+        .h(px(26.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(3.))
+        .border_b_1()
+        .border_color(rgb(0xF0F0F0))
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(rgb(MUTED))
+                .child(label),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(px(11.))
+                .text_color(rgb(TEXT))
+                .child(value),
+        )
+}
