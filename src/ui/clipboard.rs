@@ -15,12 +15,14 @@ pub struct ClipboardView {
     focus_handle: FocusHandle,
     theme: &'static Theme,
     limit: usize,
+    item_font_size: u32,
 }
 
 impl ClipboardView {
     pub fn new(
         entries: Vec<ClipboardEntry>,
         limit: usize,
+        item_font_size: u32,
         theme: &'static Theme,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -31,6 +33,7 @@ impl ClipboardView {
             focus_handle: cx.focus_handle(),
             theme,
             limit,
+            item_font_size,
         }
     }
 
@@ -61,9 +64,10 @@ impl Render for ClipboardView {
         let mut list = div()
             .id("clipboard-list")
             .flex_1()
+            .min_h(px(0.))
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(3.))
             .overflow_y_scroll();
 
         let mut shown = 0usize;
@@ -82,10 +86,10 @@ impl Render for ClipboardView {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("clipboard-{}", entry.id)))
-                    .p(px(10.))
+                    .p(px(5.))
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(px(2.))
                     .rounded(px(6.))
                     .bg(rgb(card))
                     .border_1()
@@ -99,13 +103,13 @@ impl Render for ClipboardView {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(10.))
+                                    .text_size(px(self.item_font_size.saturating_sub(2).max(8) as f32))
                                     .text_color(rgb(muted))
                                     .child(SharedString::from(format!("{kind} · {when}"))),
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.))
+                                    .text_size(px(self.item_font_size.saturating_sub(2).max(8) as f32))
                                     .text_color(rgb(theme.accent))
                                     .child("粘贴"),
                             ),
@@ -116,12 +120,14 @@ impl Render for ClipboardView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_overflow(gpui::TextOverflow::Truncate("".into()))
-                            .text_size(px(12.))
+                            .text_size(px(self.item_font_size as f32))
                             .text_color(rgb(text))
                             .child(SharedString::from(preview)),
                     )
                     .on_click(cx.listener(move |_this, _event, window, _cx| {
-                        crate::platform::clipboard::set_clipboard_text(&value);
+                        if crate::platform::clipboard::set_clipboard_text(&value) {
+                            crate::platform::clipboard::paste_to_target();
+                        }
                         window.remove_window();
                     })),
             );
@@ -130,7 +136,7 @@ impl Render for ClipboardView {
         if shown == 0 {
             list = list.child(
                 div()
-                    .p(px(16.))
+                    .p(px(8.))
                     .text_size(px(12.))
                     .text_color(rgb(muted))
                     .child(if needle.is_empty() {
@@ -149,14 +155,14 @@ impl Render for ClipboardView {
             .text_size(px(12.))
             .child(
                 div()
-                    .p(px(12.))
+                    .p(px(6.))
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
+                    .gap(px(5.))
                     .child(
                         div()
-                            .px(px(10.))
-                            .py(px(6.))
+                            .px(px(5.))
+                            .py(px(3.))
                             .rounded(px(4.))
                             .bg(rgb(card))
                             .border_1()
@@ -169,7 +175,16 @@ impl Render for ClipboardView {
                             .text_color(rgb(muted))
                             .child("Win+V 打开 · 点击记录即可粘贴 · 按时间从新到旧排列"),
                     ))
-            .child(div().flex_1().px(px(12.)).pb(px(12.)).child(list))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    .px(px(6.))
+                    .pb(px(6.))
+                    .child(list),
+            )
     }
 }
 

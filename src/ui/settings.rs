@@ -1,9 +1,11 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
     App, Bounds, Context, Div, ElementId, Entity, FocusHandle, Focusable, IntoElement,
-    KeyDownEvent, MouseButton, Pixels, Point, Render, SharedString, Stateful, Window, div,
+    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString, Stateful,
+    Window, div,
     prelude::*, px, rgb,
 };
 
@@ -113,13 +115,120 @@ enum BrowseTarget {
     Icon,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum StepperField {
     Cols,
     Rows,
     HideDelay,
     IconSize,
     LabelSize,
+    ClipboardMaxEntries,
+    ClipboardFontSize,
+}
+
+impl StepperField {
+    const ALL: [Self; 7] = [
+        Self::Cols,
+        Self::Rows,
+        Self::HideDelay,
+        Self::IconSize,
+        Self::LabelSize,
+        Self::ClipboardMaxEntries,
+        Self::ClipboardFontSize,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Cols => "cols",
+            Self::Rows => "rows",
+            Self::HideDelay => "hide-delay",
+            Self::IconSize => "icon-size",
+            Self::LabelSize => "label-size",
+            Self::ClipboardMaxEntries => "clipboard-max",
+            Self::ClipboardFontSize => "clipboard-font",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Cols => "列数",
+            Self::Rows => "行数",
+            Self::HideDelay => "隐藏延迟（ms）",
+            Self::IconSize => "图标大小（px）",
+            Self::LabelSize => "标签字号（px）",
+            Self::ClipboardMaxEntries => "最多保留",
+            Self::ClipboardFontSize => "历史文字大小（px）",
+        }
+    }
+
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::HideDelay => " ms",
+            Self::IconSize | Self::LabelSize | Self::ClipboardFontSize => " px",
+            _ => "",
+        }
+    }
+
+    fn min(self) -> u64 {
+        match self {
+            Self::Cols => 1,
+            Self::Rows => 1,
+            Self::HideDelay => 50,
+            Self::IconSize => 16,
+            Self::LabelSize => 8,
+            Self::ClipboardMaxEntries => 10,
+            Self::ClipboardFontSize => 8,
+        }
+    }
+
+    fn max(self) -> u64 {
+        match self {
+            Self::Cols => 20,
+            Self::Rows => 10,
+            Self::HideDelay => 10_000,
+            Self::IconSize => 48,
+            Self::LabelSize => 18,
+            Self::ClipboardMaxEntries => 1_000,
+            Self::ClipboardFontSize => 32,
+        }
+    }
+
+    fn options(self) -> &'static [u64] {
+        match self {
+            Self::Cols => &[1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20],
+            Self::Rows => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            Self::HideDelay => &[100, 200, 300, 500, 800, 1000, 1500, 2000, 2500, 3000],
+            Self::IconSize => &[16, 20, 24, 28, 32, 36, 40, 44, 48],
+            Self::LabelSize => &[8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+            Self::ClipboardMaxEntries => &[20, 50, 100, 150, 200, 300, 500],
+            Self::ClipboardFontSize => &[8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 28, 32],
+        }
+    }
+
+    fn value(self, config: &AppConfig) -> u64 {
+        match self {
+            Self::Cols => config.cols as u64,
+            Self::Rows => config.rows as u64,
+            Self::HideDelay => config.hide_delay_ms,
+            Self::IconSize => config.icon_size as u64,
+            Self::LabelSize => config.label_size as u64,
+            Self::ClipboardMaxEntries => config.clipboard_max_entries as u64,
+            Self::ClipboardFontSize => config.clipboard_item_font_size as u64,
+        }
+    }
+
+    fn assign(self, config: &mut AppConfig, value: u64) {
+        let value = value.clamp(self.min(), self.max());
+        match self {
+            Self::Cols => config.cols = value as usize,
+            Self::Rows => config.rows = value as usize,
+            Self::HideDelay => config.hide_delay_ms = value,
+            Self::IconSize => config.icon_size = value as u32,
+            Self::LabelSize => config.label_size = value as u32,
+            Self::ClipboardMaxEntries => config.clipboard_max_entries = value as usize,
+            Self::ClipboardFontSize => config.clipboard_item_font_size = value as u32,
+        }
+    }
 }
 
 /// One measured row of the settings tree, in render order.
@@ -188,6 +297,9 @@ pub struct SettingsView {
     item_args: Entity<TextInput>,
     item_workdir: Entity<TextInput>,
     item_icon: Entity<TextInput>,
+    numeric_inputs: HashMap<StepperField, Entity<TextInput>>,
+    numeric_combo_bounds: Rc<RefCell<Vec<(StepperField, Bounds<Pixels>)>>>,
+    open_numeric_combo: Option<StepperField>,
     caption_input: Entity<TextInput>,
     focus_handle: FocusHandle,
     sender: async_channel::Sender<MonitorEvent>,
@@ -231,6 +343,14 @@ impl SettingsView {
         let item_icon = cx.new(|cx| {
             TextInput::new("留空=使用命令；可填绝对路径或 System32 文件名", "", cx)
         });
+        let numeric_inputs = StepperField::ALL
+            .into_iter()
+            .map(|field| {
+                let value = field.value(&config).to_string();
+                let placeholder = format!("{}..{}", field.min(), field.max());
+                (field, cx.new(|cx| TextInput::new(placeholder, value, cx)))
+            })
+            .collect();
         let caption_input = cx.new(|cx| TextInput::new("claunch2", caption, cx));
 
         let mut view = Self {
@@ -245,6 +365,9 @@ impl SettingsView {
             item_args,
             item_workdir,
             item_icon,
+            numeric_inputs,
+            numeric_combo_bounds: Rc::new(RefCell::new(Vec::new())),
+            open_numeric_combo: None,
             caption_input,
             focus_handle: cx.focus_handle(),
             sender,
@@ -256,6 +379,7 @@ impl SettingsView {
             tree_drop: None,
             tree_rows: Rc::new(RefCell::new(Vec::new())),
         };
+        view.sync_numeric_inputs(cx);
         if let Some((page, index)) = initial_item
             && page < view.config.pages.len()
             && index < view.config.pages[page].items.len()
@@ -789,14 +913,20 @@ impl SettingsView {
                 caption
             }
         };
+        let old_rows = self.config.rows;
+        let old_cols = self.config.cols;
+        self.apply_numeric_inputs(cx);
         self.config.rows = self.config.rows.clamp(1, 10);
         self.config.cols = self.config.cols.clamp(1, 20);
+        let new_rows = self.config.rows;
+        let new_cols = self.config.cols;
         self.config.hide_delay_ms = self.config.hide_delay_ms.clamp(50, 10_000);
+        self.sync_numeric_inputs(cx);
 
-        // Safety net: `adjust()` already refuses any grid change that would
+        // Safety net: the numeric combobox already refuses any grid change that would
         // hide a visible program. This check is kept as a final guard.
         if let Some((page, index)) =
-            self.first_newly_hidden_program(self.config.rows, self.config.cols)
+            self.first_newly_hidden_program(new_rows, new_cols)
         {
             let name = self
                 .config
@@ -806,16 +936,19 @@ impl SettingsView {
                 .unwrap_or_default();
             let message = format!(
                 "当前网格只有 {} 格，但分组“{}”的第 {} 格仍有程序。\n\n请先增大网格，或移动/删除该程序后再保存。",
-                self.config.rows * self.config.cols,
+                new_rows * new_cols,
                 name,
                 index + 1,
             );
             platform::dialog::warn(window, "无法保存", &message);
             self.set_status(
-                format!("无法保存：网格 {} 格不足以容纳分组“{}”第 {} 格的程序", self.config.rows * self.config.cols, name, index + 1),
+                format!("无法保存：网格 {} 格不足以容纳分组“{}”第 {} 格的程序", new_rows * new_cols, name, index + 1),
                 true,
                 cx,
             );
+            self.config.rows = old_rows;
+            self.config.cols = old_cols;
+            self.sync_numeric_inputs(cx);
             return;
         }
 
@@ -835,7 +968,7 @@ impl SettingsView {
             return;
         }
         platform::log::write(&format!(
-            "settings saved: {} pages, {}x{}, theme={}, edge_click={}, auto_hide={}, pinned={}, clipboard={}, clipboard_persist={}, clipboard_limit={}, hide_delay={}ms, topmost={}",
+            "settings saved: {} pages, {}x{}, theme={}, edge_click={}, auto_hide={}, pinned={}, clipboard={}, clipboard_persist={}, clipboard_limit={}, clipboard_font={}, hide_delay={}ms, topmost={}",
             self.config.pages.len(),
             self.config.cols,
             self.config.rows,
@@ -846,6 +979,7 @@ impl SettingsView {
             self.config.clipboard_enabled,
             self.config.clipboard_persist,
             self.config.clipboard_max_entries,
+            self.config.clipboard_item_font_size,
             self.config.hide_delay_ms,
             self.config.always_on_top
         ));
@@ -869,6 +1003,8 @@ impl SettingsView {
         self.sync_item_inputs(cx);
         self.caption_input
             .update(cx, |input, cx| input.set_text(self.config.caption.clone(), cx));
+        self.sync_numeric_inputs(cx);
+        self.open_numeric_combo = None;
         self.dirty = false;
         if self.sender.try_send(MonitorEvent::ReloadConfig).is_err() {
             platform::log::write("settings: failed to send ReloadConfig after reload");
@@ -969,90 +1105,163 @@ impl SettingsView {
         })
     }
 
-    fn adjust(
-        &mut self,
-        field: StepperField,
-        delta: i32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match field {
-            StepperField::Cols | StepperField::Rows => {
-                let mut rows = self.config.rows;
-                let mut cols = self.config.cols;
-                match field {
-                    StepperField::Cols => {
-                        cols = (cols as i32 + delta).clamp(1, 20) as usize;
-                    }
-                    StepperField::Rows => {
-                        rows = (rows as i32 + delta).clamp(1, 10) as usize;
-                    }
-                    _ => unreachable!(),
-                }
-                // Shrinking the grid must never hide an existing program.
-                if let Some((page, index)) = self.first_newly_hidden_program(rows, cols) {
-                    let name = self
-                        .config
-                        .pages
-                        .get(page)
-                        .map(|group| group.name.clone())
-                        .unwrap_or_default();
-                    let message = format!(
-                        "当前网格为 {} 行 x {} 列（{} 格）。\n\n分组“{}”的第 {} 格仍有程序，缩小到 {} 行 x {} 列（{} 格）后该程序将无处显示。\n\n请先移动或删除该程序，再缩小网格。",
-                        self.config.rows,
-                        self.config.cols,
-                        self.config.rows * self.config.cols,
-                        name,
-                        index + 1,
-                        rows,
-                        cols,
-                        rows * cols,
-                    );
-                    platform::log::write(&format!(
-                        "grid resize refused: {}x{} -> {}x{}, group {page} slot {index}",
-                        self.config.rows, self.config.cols, rows, cols
-                    ));
-                    platform::dialog::warn(window, "无法缩小网格", &message);
-                    self.set_status(
-                        format!(
-                            "无法缩小网格：分组“{}”第 {} 格仍有程序（需要至少 {} 格）",
-                            name,
-                            index + 1,
-                            index + 1
-                        ),
-                        true,
-                        cx,
-                    );
-                    return;
-                }
-                self.config.rows = rows;
-                self.config.cols = cols;
-            }
-            StepperField::HideDelay => {
-                self.config.hide_delay_ms =
-                    (self.config.hide_delay_ms as i32 + delta * 100).clamp(100, 3000) as u64;
-            }
-            StepperField::IconSize => {
-                self.config.icon_size =
-                    (self.config.icon_size as i32 + delta * 4).clamp(16, 48) as u32;
-            }
-            StepperField::LabelSize => {
-                self.config.label_size =
-                    (self.config.label_size as i32 + delta).clamp(8, 18) as u32;
-            }
-        }
-        self.mark_dirty(cx);
+    fn numeric_value(&self, field: StepperField) -> u64 {
+        field.value(&self.config)
     }
 
-    fn stepper(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        value: u64,
-        suffix: &'static str,
+    fn sync_numeric_field(&self, field: StepperField, cx: &mut Context<Self>) {
+        let value = self.numeric_value(field).to_string();
+        if let Some(input) = self.numeric_inputs.get(&field) {
+            input.update(cx, |input, cx| {
+                if input.text() != value {
+                    input.set_text(value, cx);
+                }
+            });
+        }
+    }
+
+    fn sync_numeric_inputs(&self, cx: &mut Context<Self>) {
+        for field in StepperField::ALL {
+            self.sync_numeric_field(field, cx);
+        }
+    }
+
+    fn apply_numeric_inputs(&mut self, cx: &mut Context<Self>) {
+        for field in StepperField::ALL {
+            let Some(input) = self.numeric_inputs.get(&field) else {
+                continue;
+            };
+            let text = input.read(cx).text().trim().to_string();
+            if let Ok(value) = text.parse::<u64>() {
+                field.assign(&mut self.config, value);
+            }
+        }
+        self.sync_numeric_inputs(cx);
+    }
+
+    fn set_numeric(
+        &mut self,
         field: StepperField,
+        value: u64,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> bool {
+        let value = value.clamp(field.min(), field.max());
+        if matches!(field, StepperField::Cols | StepperField::Rows) {
+            let rows = if field == StepperField::Rows {
+                value as usize
+            } else {
+                self.config.rows
+            };
+            let cols = if field == StepperField::Cols {
+                value as usize
+            } else {
+                self.config.cols
+            };
+            if let Some((page, index)) = self.first_newly_hidden_program(rows, cols) {
+                let name = self
+                    .config
+                    .pages
+                    .get(page)
+                    .map(|group| group.name.clone())
+                    .unwrap_or_default();
+                let message = format!(
+                    "当前网格为 {} 行 x {} 列（{} 格）。\n\n分组“{}”的第 {} 格仍有程序，缩小到 {} 行 x {} 列（{} 格）后该程序将无处显示。\n\n请先移动或删除该程序，再缩小网格。",
+                    self.config.rows,
+                    self.config.cols,
+                    self.config.rows * self.config.cols,
+                    name,
+                    index + 1,
+                    rows,
+                    cols,
+                    rows * cols,
+                );
+                platform::log::write(&format!(
+                    "grid resize refused: {}x{} -> {}x{}, group {page} slot {index}",
+                    self.config.rows, self.config.cols, rows, cols
+                ));
+                platform::dialog::warn(window, "无法缩小网格", &message);
+                self.set_status(
+                    format!(
+                        "无法缩小网格：分组“{}”第 {} 格仍有程序（需要至少 {} 格）",
+                        name,
+                        index + 1,
+                        index + 1
+                    ),
+                    true,
+                    cx,
+                );
+                self.sync_numeric_field(field, cx);
+                self.open_numeric_combo = None;
+                cx.notify();
+                return false;
+            }
+            self.config.rows = rows;
+            self.config.cols = cols;
+        } else {
+            field.assign(&mut self.config, value);
+        }
+        self.open_numeric_combo = None;
+        self.sync_numeric_field(field, cx);
+        self.mark_dirty(cx);
+        true
+    }
+
+    fn numeric_combo(&self, field: StepperField, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let input = self
+            .numeric_inputs
+            .get(&field)
+            .expect("numeric input exists")
+            .clone();
+        let open = self.open_numeric_combo == Some(field);
+        let bounds_sink = self.numeric_combo_bounds.clone();
+        let toggle_id = SharedString::from(format!("numeric-{}-toggle", field.id()));
+        let control = div()
+            .relative()
+            .w(px(150.))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(div().flex_1().child(input))
+            .child(
+                div()
+                    .id(toggle_id)
+                    .w(px(24.))
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .border_1()
+                    .border_color(rgb(if open { ACCENT } else { BORDER }))
+                    .bg(rgb(if open { ACCENT_LIGHT } else { CARD }))
+                    .text_size(px(11.))
+                    .text_color(rgb(TEXT))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.open_numeric_combo = if this.open_numeric_combo == Some(field) {
+                            None
+                        } else {
+                            Some(field)
+                        };
+                        cx.notify();
+                    }))
+                    .child("▾"),
+            );
+        let measured = div()
+            .on_children_prepainted(move |bounds, _window, _cx| {
+                let Some(bounds) = bounds.first().copied() else {
+                    return;
+                };
+                let mut items = bounds_sink.borrow_mut();
+                if let Some(entry) = items.iter_mut().find(|(candidate, _)| *candidate == field) {
+                    entry.1 = bounds;
+                } else {
+                    items.push((field, bounds));
+                }
+            })
+            .child(control)
+            .into_any_element();
         div()
             .flex()
             .items_center()
@@ -1062,34 +1271,66 @@ impl SettingsView {
                 div()
                     .text_size(px(12.))
                     .text_color(rgb(TEXT))
-                    .child(label),
+                    .child(field.label()),
             )
-            .child(
+            .child(measured)
+            .into_any_element()
+    }
+
+    fn render_numeric_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let field = self.open_numeric_combo?;
+        let bounds = self
+            .numeric_combo_bounds
+            .borrow()
+            .iter()
+            .find(|(candidate, _)| *candidate == field)
+            .map(|(_, bounds)| *bounds)?;
+        const MENU_W: f32 = 150.0;
+        let left = bounds.origin.x + bounds.size.width - px(MENU_W);
+        let top = bounds.origin.y + bounds.size.height + px(2.);
+        let mut menu = div()
+            .id("numeric-combo-menu")
+            .absolute()
+            .left(left)
+            .top(top)
+            .w(px(MENU_W))
+            .max_h(px(220.))
+            .p(px(3.))
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .overflow_y_scroll()
+            .rounded(px(6.))
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, cx.listener(|_this, _event, _window, cx| {
+                cx.stop_propagation();
+            }));
+        for option in field.options() {
+            let option = *option;
+            let id = SharedString::from(format!("numeric-{}-{}", field.id(), option));
+            menu = menu.child(
                 div()
+                    .id(id)
+                    .h(px(24.))
+                    .px(px(8.))
                     .flex()
                     .items_center()
-                    .gap(px(3.))
-                    .child(
-                        pill(SharedString::from(format!("{id}-minus")), "−", false)
-                            .on_click(cx.listener(move |this, _event, window, cx| {
-                                this.adjust(field, -1, window, cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .w(px(62.))
-                            .text_center()
-                            .text_size(px(12.))
-                            .text_color(rgb(TEXT))
-                            .child(SharedString::from(format!("{value}{suffix}"))),
-                    )
-                    .child(
-                        pill(SharedString::from(format!("{id}-plus")), "+", false)
-                            .on_click(cx.listener(move |this, _event, window, cx| {
-                                this.adjust(field, 1, window, cx);
-                            })),
-                    ),
-            )
+                    .justify_between()
+                    .rounded(px(4.))
+                    .text_size(px(11.))
+                    .text_color(rgb(TEXT))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(HOVER)))
+                    .child(SharedString::from(format!("{option}{}", field.suffix())))
+                    .on_click(cx.listener(move |this, _event, window, cx| {
+                        this.set_numeric(field, option, window, cx);
+                    })),
+            );
+        }
+        Some(menu.into_any_element())
     }
 }
 
@@ -1364,6 +1605,8 @@ impl Render for SettingsView {
             SettingsTab::Other => self.render_other(cx),
             other => self.render_placeholder(other),
         };
+        let numeric_menu = self.render_numeric_menu(cx);
+
 
         let status_color = if self.status_error { DANGER } else { MUTED };
         div()
@@ -1373,6 +1616,19 @@ impl Render for SettingsView {
             .bg(rgb(BG))
             .font_family("Microsoft YaHei UI")
             .track_focus(&self.focus_handle)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                    let inside_combo = this
+                        .numeric_combo_bounds
+                        .borrow()
+                        .iter()
+                        .any(|(_, bounds)| bounds.contains(&event.position));
+                    if !inside_combo && this.open_numeric_combo.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .on_key_down(cx.listener(|_this, event: &KeyDownEvent, window, _cx| {
                 if event.keystroke.key == "escape" {
                     window.remove_window();
@@ -1411,7 +1667,7 @@ impl Render for SettingsView {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(MUTED))
-                            .child("v0.16.8"),
+                            .child("v0.17.4"),
                     ),
             )
             .child(
@@ -1466,6 +1722,7 @@ impl Render for SettingsView {
                             })),
                     ),
             )
+            .when_some(numeric_menu, |root, menu| root.child(menu))
     }
 }
 
@@ -1631,40 +1888,10 @@ impl SettingsView {
             )
             .child(div().h(px(3.)))
             .child(section_title("最多保留"))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(3.))
-                    .child(
-                        pill("clipboard-limit-20", "20", self.config.clipboard_max_entries == 20)
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.config.clipboard_max_entries = 20;
-                                this.mark_dirty(cx);
-                            })),
-                    )
-                    .child(
-                        pill("clipboard-limit-50", "50", self.config.clipboard_max_entries == 50)
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.config.clipboard_max_entries = 50;
-                                this.mark_dirty(cx);
-                            })),
-                    )
-                    .child(
-                        pill("clipboard-limit-100", "100", self.config.clipboard_max_entries == 100)
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.config.clipboard_max_entries = 100;
-                                this.mark_dirty(cx);
-                            })),
-                    )
-                    .child(
-                        pill("clipboard-limit-200", "200", self.config.clipboard_max_entries == 200)
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.config.clipboard_max_entries = 200;
-                                this.mark_dirty(cx);
-                            })),
-                    ),
-            )
+            .child(self.numeric_combo(StepperField::ClipboardMaxEntries, cx))
+            .child(div().h(px(3.)))
+            .child(section_title("历史文字大小"))
+            .child(self.numeric_combo(StepperField::ClipboardFontSize, cx))
             .child(div().h(px(3.)))
             .child(hint(format!(
                 "按 Win+V 打开历史面板；点击记录即可重新复制。当前数据库：{}",
@@ -1711,14 +1938,7 @@ impl SettingsView {
                 })),
             )
             .child(
-                self.stepper(
-                    "click-hide-delay",
-                    "隐藏延迟",
-                    self.config.hide_delay_ms,
-                    " ms",
-                    StepperField::HideDelay,
-                    cx,
-                ),
+                self.numeric_combo(StepperField::HideDelay, cx),
             )
             .child(
                 check_row(
@@ -1770,14 +1990,7 @@ impl SettingsView {
                 })),
             )
             .child(
-                self.stepper(
-                    "edge-hide-delay",
-                    "离开后的隐藏延迟",
-                    self.config.hide_delay_ms,
-                    " ms",
-                    StepperField::HideDelay,
-                    cx,
-                ),
+                self.numeric_combo(StepperField::HideDelay, cx),
             )
             .child(div().h(px(3.)))
             .child(hint(
@@ -1814,24 +2027,10 @@ impl SettingsView {
             .child(div().h(px(3.)))
             .child(section_title("网格"))
             .child(
-                self.stepper(
-                    "display-cols",
-                    "列数",
-                    self.config.cols as u64,
-                    "",
-                    StepperField::Cols,
-                    cx,
-                ),
+                self.numeric_combo(StepperField::Cols, cx),
             )
             .child(
-                self.stepper(
-                    "display-rows",
-                    "行数",
-                    self.config.rows as u64,
-                    "",
-                    StepperField::Rows,
-                    cx,
-                ),
+                self.numeric_combo(StepperField::Rows, cx),
             )
             .child(div().h(px(3.)))
             .child(hint(format!(
@@ -1973,44 +2172,16 @@ impl SettingsView {
             ))
             .child(div().h(px(3.)))
             .child(
-                self.stepper(
-                    "design-cols",
-                    "列数",
-                    self.config.cols as u64,
-                    "",
-                    StepperField::Cols,
-                    cx,
-                ),
+                self.numeric_combo(StepperField::Cols, cx),
             )
             .child(
-                self.stepper(
-                    "design-rows",
-                    "行数",
-                    self.config.rows as u64,
-                    "",
-                    StepperField::Rows,
-                    cx,
-                ),
+                self.numeric_combo(StepperField::Rows, cx),
             )
             .child(
-                self.stepper(
-                    "design-icon",
-                    "图标大小",
-                    icon as u64,
-                    " px",
-                    StepperField::IconSize,
-                    cx,
-                ),
+                self.numeric_combo(StepperField::IconSize, cx),
             )
             .child(
-                self.stepper(
-                    "design-label",
-                    "标签字号",
-                    label as u64,
-                    " px",
-                    StepperField::LabelSize,
-                    cx,
-                ),
+                self.numeric_combo(StepperField::LabelSize, cx),
             )
             .child(
                 check_row("design-labels", "显示程序文字", self.config.show_labels)
@@ -2639,7 +2810,7 @@ impl SettingsView {
             )
             .child(div().h(px(3.)))
             .child(section_title("关于"))
-            .child(info_row("程序", "claunch2 v0.16.8"))
+            .child(info_row("程序", "claunch2 v0.17.4"))
             .child(info_row("参考", "CLaunch 4.2.6.0 (Pyonkichi)"))
             .child(info_row("UI", "Rust + GPUI / DirectComposition"))
             .child(info_row("日志", log_path))

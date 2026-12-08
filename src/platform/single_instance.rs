@@ -7,8 +7,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows::core::{PCWSTR, w};
 
-const MUTEX_NAME: PCWSTR = w!("Local\\claunch2Mutex-v0168");
-const SHOW_EVENT_NAME: PCWSTR = w!("Local\\claunch2Show-v0168");
+const MUTEX_NAME: PCWSTR = w!("Local\\claunch2Mutex-v0174");
+const SHOW_EVENT_NAME: PCWSTR = w!("Local\\claunch2Show-v0174");
 const ASFW_ANY: u32 = 0xFFFF_FFFF;
 
 pub struct Instance {

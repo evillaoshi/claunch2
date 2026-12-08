@@ -40,6 +40,9 @@ pub struct AppConfig {
     /// Number of recent clipboard entries to keep.
     #[serde(default = "default_clipboard_limit")]
     pub clipboard_max_entries: usize,
+    /// Clipboard history item text size in logical pixels.
+    #[serde(default = "default_clipboard_item_font_size")]
+    pub clipboard_item_font_size: u32,
     /// Icon size in the 48px-wide tile.
     #[serde(default = "default_icon_size")]
     pub icon_size: u32,
@@ -95,11 +98,12 @@ impl ItemConfig {
     }
 }
 
-fn default_version() -> u32 { 5 }
+fn default_version() -> u32 { 6 }
 fn default_caption() -> String { "claunch2".to_string() }
 fn default_true() -> bool { true }
 fn default_hide_delay() -> u64 { 300 }
 fn default_clipboard_limit() -> usize { 100 }
+fn default_clipboard_item_font_size() -> u32 { 12 }
 fn default_theme() -> String { crate::theme::DEFAULT_ID.to_string() }
 fn default_icon_size() -> u32 { 32 }
 fn default_label_size() -> u32 { 12 }
@@ -201,6 +205,18 @@ pub fn load_or_create() -> AppConfig {
                     let _ = save(&config);
                     crate::platform::log::write("migrated config to version 5 (clipboard history)");
                 }
+                if config.version < 6 {
+                    config.version = 6;
+                    if !crate::config::valid_clipboard_item_font_size(
+                        config.clipboard_item_font_size,
+                    ) {
+                        config.clipboard_item_font_size = default_clipboard_item_font_size();
+                    }
+                    let _ = save(&config);
+                    crate::platform::log::write(
+                        "migrated config to version 6 (clipboard item font size)",
+                    );
+                }
                 if config.theme.trim().is_empty() || !crate::theme::exists(&config.theme) {
                     config.theme = default_theme();
                 }
@@ -284,7 +300,7 @@ pub fn default_config() -> AppConfig {
     // Mirrors the supplied CLaunch.ini: three pages, with the original five
     // button registrations on Page 1. Empty pages keep their slots.
     AppConfig {
-        version: 5,
+        version: 6,
         rows: 2,
         cols: 12,
         caption: default_caption(),
@@ -296,6 +312,7 @@ pub fn default_config() -> AppConfig {
         clipboard_enabled: true,
         clipboard_persist: false,
         clipboard_max_entries: default_clipboard_limit(),
+        clipboard_item_font_size: default_clipboard_item_font_size(),
         icon_size: 32,
         label_size: 12,
         show_labels: true,
@@ -330,5 +347,9 @@ pub fn default_config() -> AppConfig {
 
 
 pub fn valid_clipboard_limit(value: usize) -> bool {
-    matches!(value, 20 | 50 | 100 | 200)
+    (10..=1_000).contains(&value)
+}
+
+pub fn valid_clipboard_item_font_size(value: u32) -> bool {
+    (8..=32).contains(&value)
 }

@@ -3,7 +3,7 @@
 //! Clipboard history backend: SQLite storage, clipboard listener and Win+V hook.
 
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use rusqlite::{Connection, params};
@@ -44,9 +44,12 @@ pub enum ClipboardEvent {
 }
 
 static SENDER: OnceLock<async_channel::Sender<ClipboardEvent>> = OnceLock::new();
+static PASTE_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
+static PASTE_FOCUS: AtomicIsize = AtomicIsize::new(0);
+static PASTE_THREAD: AtomicU32 = AtomicU32::new(0);
 static ENABLED: AtomicBool = AtomicBool::new(true);
-static LIMIT: AtomicUsize = AtomicUsize::new(100);
 static LAST_SEQ: AtomicU32 = AtomicU32::new(0);
+static LIMIT: AtomicUsize = AtomicUsize::new(100);
 
 pub fn configure(enabled: bool, persist: bool, limit: usize) {
     ENABLED.store(enabled, Ordering::Relaxed);
@@ -58,6 +61,31 @@ pub fn configure(enabled: bool, persist: bool, limit: usize) {
         "clipboard: configured enabled={enabled} persist={persist} db={}",
         db_path().display()
     ));
+}
+
+pub fn remember_paste_target(target: crate::platform::win::PasteTarget) {
+    PASTE_FOREGROUND.store(target.foreground, Ordering::Relaxed);
+    PASTE_FOCUS.store(target.focus, Ordering::Relaxed);
+    PASTE_THREAD.store(target.thread, Ordering::Relaxed);
+    crate::platform::log::write(&format!(
+        "clipboard: remembered paste target foreground={} focus={} thread={}",
+        target.foreground, target.focus, target.thread
+    ));
+}
+
+pub fn paste_to_target() {
+    let foreground = PASTE_FOREGROUND.load(Ordering::Relaxed);
+    let focus = PASTE_FOCUS.load(Ordering::Relaxed);
+    let thread = PASTE_THREAD.load(Ordering::Relaxed);
+    if foreground == 0 {
+        crate::platform::log::write("clipboard: no remembered paste target; only clipboard was updated");
+        return;
+    }
+    crate::platform::win::paste_into_target(crate::platform::win::PasteTarget {
+        foreground,
+        focus,
+        thread,
+    });
 }
 
 pub fn spawn(sender: async_channel::Sender<ClipboardEvent>) {
@@ -427,6 +455,14 @@ unsafe extern "system" fn win_v_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         != 0;
     if down && win && !other && allowed {
         chord.held = true;
+        // Capture the paste target before the clipboard window takes focus.
+        if let Some(target) = crate::platform::win::capture_paste_target() {
+            remember_paste_target(target);
+        } else if !crate::platform::win::foreground_is_self() {
+            PASTE_FOREGROUND.store(0, Ordering::Relaxed);
+            PASTE_FOCUS.store(0, Ordering::Relaxed);
+            PASTE_THREAD.store(0, Ordering::Relaxed);
+        }
         // Consume the Windows chord so Start does not open when Win is released.
         keybd_event(0xE8, 0, Default::default(), 0);
         keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);

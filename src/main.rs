@@ -17,7 +17,7 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         platform::log::write(&format!("PANIC: {info}"));
     }));
-    platform::log::write("=== claunch2 0.16.8 starting ===");
+    platform::log::write("=== claunch2 0.17.4 starting ===");
     platform::win::set_app_user_model_id("claunch2");
 
     let Some(instance) = platform::single_instance::attach_or_signal() else {
@@ -308,9 +308,30 @@ fn main() {
                         if !config.clipboard_enabled {
                             continue;
                         }
+                        // Capture the paste target before this process activates
+                        // or creates the clipboard window.
+                        let target = platform::win::focused_target_bounds();
+                        let placement = target.map(|bounds| {
+                            platform::win::clipboard_bounds_for_target(bounds, 440.0, 560.0)
+                        });
+                        if let Some((x, y, w, h)) = placement {
+                            platform::log::write(&format!(
+                                "clipboard: opening near paste target at ({x:.0}, {y:.0}), {w:.0}x{h:.0}"
+                            ));
+                        } else {
+                            platform::log::write("clipboard: no paste target; using default position");
+                        }
+
                         if let Some(active) = clipboard_handle {
                             if active
-                                .update(cx, |_view, window, _cx| window.activate_window())
+                                .update(cx, |_view, window, _cx| {
+                                    if let Some((x, y, w, h)) = placement {
+                                        platform::win::place_clipboard_at(
+                                            window, x, y, w, h, false,
+                                        );
+                                    }
+                                    window.activate_window()
+                                })
                                 .is_ok()
                             {
                                 continue;
@@ -324,7 +345,9 @@ fn main() {
                             .update(|cx| cx.primary_display().map(|display| display.bounds()))
                             .ok()
                             .flatten();
-                        let (w, h, origin) = if let Some(bounds) = display_bounds {
+                        let (w, h, origin) = if let Some((x, y, w, h)) = placement {
+                            (w, h, point(px(x), px(y)))
+                        } else if let Some(bounds) = display_bounds {
                             let screen_w = f32::from(bounds.size.width);
                             let screen_h = f32::from(bounds.size.height);
                             let width = 440.0_f32.min(screen_w - 32.0).max(320.0);
@@ -365,6 +388,7 @@ fn main() {
                                 ui::clipboard::ClipboardView::new(
                                     entries.clone(),
                                     config.clipboard_max_entries,
+                                    config.clipboard_item_font_size,
                                     theme,
                                     cx,
                                 )

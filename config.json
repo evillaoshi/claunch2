@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "rows": 2,
   "cols": 12,
   "pages": [
@@ -533,6 +533,7 @@
   "clipboard_enabled": true,
   "clipboard_persist": false,
   "clipboard_max_entries": 100,
+  "clipboard_item_font_size": 12,
   "icon_size": 32,
   "label_size": 12,
   "show_labels": true,
