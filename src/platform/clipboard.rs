@@ -47,12 +47,26 @@ static SENDER: OnceLock<async_channel::Sender<ClipboardEvent>> = OnceLock::new()
 static PASTE_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
 static PASTE_FOCUS: AtomicIsize = AtomicIsize::new(0);
 static PASTE_THREAD: AtomicU32 = AtomicU32::new(0);
+static PASTE_ACTIVE: AtomicIsize = AtomicIsize::new(0);
+static PASTE_CARET_X: AtomicIsize = AtomicIsize::new(0);
+static PASTE_CARET_Y: AtomicIsize = AtomicIsize::new(0);
+static PASTE_CARET_VALID: AtomicBool = AtomicBool::new(false);
 static ENABLED: AtomicBool = AtomicBool::new(true);
+/// Set when Win+V arrives while a temporary find/search window is active.
+/// In that case the native chord is consumed but our clipboard history is not
+/// opened, so the external search box keeps its focus and stays open.
+static SUPPRESS_ONCE: AtomicBool = AtomicBool::new(false);
 static LAST_SEQ: AtomicU32 = AtomicU32::new(0);
 static LIMIT: AtomicUsize = AtomicUsize::new(100);
 
+/// Consumes the one-shot suppression flag from the UI event loop.
+pub fn consume_suppressed_hotkey() -> bool {
+    SUPPRESS_ONCE.swap(false, Ordering::Relaxed)
+}
+
 pub fn configure(enabled: bool, persist: bool, limit: usize) {
     ENABLED.store(enabled, Ordering::Relaxed);
+    SUPPRESS_ONCE.store(false, Ordering::Relaxed);
     LIMIT.store(limit, Ordering::Relaxed);
     if let Err(err) = init_db(persist) {
         crate::platform::log::write(&format!("clipboard: init db failed: {err}"));
@@ -67,9 +81,14 @@ pub fn remember_paste_target(target: crate::platform::win::PasteTarget) {
     PASTE_FOREGROUND.store(target.foreground, Ordering::Relaxed);
     PASTE_FOCUS.store(target.focus, Ordering::Relaxed);
     PASTE_THREAD.store(target.thread, Ordering::Relaxed);
+    PASTE_ACTIVE.store(target.active, Ordering::Relaxed);
+    PASTE_CARET_X.store(target.caret_x as isize, Ordering::Relaxed);
+    PASTE_CARET_Y.store(target.caret_y as isize, Ordering::Relaxed);
+    PASTE_CARET_VALID.store(target.caret_valid, Ordering::Relaxed);
     crate::platform::log::write(&format!(
-        "clipboard: remembered paste target foreground={} focus={} thread={}",
-        target.foreground, target.focus, target.thread
+        "clipboard: remembered paste target foreground={} focus={} active={} thread={} caret=({},{}) valid={}",
+        target.foreground, target.focus, target.active, target.thread,
+        target.caret_x, target.caret_y, target.caret_valid
     ));
 }
 
@@ -77,6 +96,10 @@ pub fn paste_to_target() {
     let foreground = PASTE_FOREGROUND.load(Ordering::Relaxed);
     let focus = PASTE_FOCUS.load(Ordering::Relaxed);
     let thread = PASTE_THREAD.load(Ordering::Relaxed);
+    let active = PASTE_ACTIVE.load(Ordering::Relaxed);
+    let caret_x = PASTE_CARET_X.load(Ordering::Relaxed) as i32;
+    let caret_y = PASTE_CARET_Y.load(Ordering::Relaxed) as i32;
+    let caret_valid = PASTE_CARET_VALID.load(Ordering::Relaxed);
     if foreground == 0 {
         crate::platform::log::write("clipboard: no remembered paste target; only clipboard was updated");
         return;
@@ -84,7 +107,11 @@ pub fn paste_to_target() {
     crate::platform::win::paste_into_target(crate::platform::win::PasteTarget {
         foreground,
         focus,
+        active,
         thread,
+        caret_x,
+        caret_y,
+        caret_valid,
     });
 }
 
@@ -215,10 +242,25 @@ pub fn set_clipboard_text(text: &str) -> bool {
     }
 }
 
+/// Normalizes clipboard text for duplicate detection.
+///
+/// Clipboard copies from editors often differ only by CRLF vs LF or by trailing
+/// tabs/spaces at the end of lines. Those are the same logical content to the
+/// user, so they should not create separate history entries.
+fn normalize_for_digest(text: &str) -> String {
+    let unified = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = unified
+        .split('\n')
+        .map(|line| line.trim_end_matches([' ', '\t']))
+        .collect();
+    lines.join("\n").trim().to_string()
+}
+
 fn digest(kind: i32, text: &str) -> String {
+    let normalized = if kind == 0 { normalize_for_digest(text) } else { text.to_string() };
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     kind.hash(&mut hasher);
-    text.hash(&mut hasher);
+    normalized.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 
@@ -441,6 +483,7 @@ unsafe extern "system" fn win_v_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     if chord.held {
         if !down {
             chord.held = false;
+            SUPPRESS_ONCE.store(false, Ordering::Relaxed);
         }
         return LRESULT(1);
     }
@@ -462,6 +505,8 @@ unsafe extern "system" fn win_v_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             PASTE_FOREGROUND.store(0, Ordering::Relaxed);
             PASTE_FOCUS.store(0, Ordering::Relaxed);
             PASTE_THREAD.store(0, Ordering::Relaxed);
+            PASTE_ACTIVE.store(0, Ordering::Relaxed);
+            PASTE_CARET_VALID.store(false, Ordering::Relaxed);
         }
         // Consume the Windows chord so Start does not open when Win is released.
         keybd_event(0xE8, 0, Default::default(), 0);

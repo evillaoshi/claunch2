@@ -18,6 +18,21 @@ pub struct ClipboardView {
     item_font_size: u32,
 }
 
+/// Calculates the preferred logical window height from the configured visible
+/// row count. All stored history entries remain in the scrollable list; this
+/// value only decides how many rows fit before scrolling is required.
+pub fn preferred_window_height(display_count: usize, entry_count: usize, font_size: u32) -> f32 {
+    let rows = display_count.min(entry_count).max(1);
+    let content_line = font_size as f32 * 1.15;
+    let meta_font = (font_size / 2).max(7) as f32;
+    let meta_line = meta_font * 1.1;
+    let card_height = 8.0 + content_line + 1.0 + meta_line + 2.0; // padding + 2 rows + border
+    let header = 4.0 + (font_size.min(24) as f32) + 6.0 + 4.0; // search box + margins
+    let list_padding = 6.0 + 6.0;
+    let gaps = (rows.saturating_sub(1)) as f32 * 2.0;
+    (header + list_padding + rows as f32 * card_height + gaps + 12.0).round().max(160.0)
+}
+
 impl ClipboardView {
     pub fn new(
         entries: Vec<ClipboardEntry>,
@@ -67,14 +82,11 @@ impl Render for ClipboardView {
             .min_h(px(0.))
             .flex()
             .flex_col()
-            .gap(px(3.))
+            .gap(px(2.))
             .overflow_y_scroll();
 
         let mut shown = 0usize;
         for entry in &self.entries {
-            if shown >= self.limit {
-                break;
-            }
             if !needle.is_empty() && !entry.text.to_ascii_lowercase().contains(&needle) {
                 continue;
             }
@@ -86,10 +98,10 @@ impl Render for ClipboardView {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("clipboard-{}", entry.id)))
-                    .p(px(5.))
+                    .p(px(4.))
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(px(1.))
                     .rounded(px(6.))
                     .bg(rgb(card))
                     .border_1()
@@ -98,31 +110,34 @@ impl Render for ClipboardView {
                     .hover(|style| style.bg(rgb(hover)))
                     .child(
                         div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_overflow(gpui::TextOverflow::Truncate("".into()))
+                            .line_height(px(self.item_font_size as f32 * 1.15))
+                            .text_size(px(self.item_font_size as f32))
+                            .text_color(rgb(text))
+                            .child(SharedString::from(preview)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
                             .flex()
                             .items_center()
                             .justify_between()
+                            .line_height(px((self.item_font_size / 2).max(7) as f32 * 1.1))
                             .child(
                                 div()
-                                    .text_size(px(self.item_font_size.saturating_sub(2).max(8) as f32))
+                                    .text_size(px((self.item_font_size / 2).max(7) as f32))
                                     .text_color(rgb(muted))
                                     .child(SharedString::from(format!("{kind} · {when}"))),
                             )
                             .child(
                                 div()
-                                    .text_size(px(self.item_font_size.saturating_sub(2).max(8) as f32))
+                                    .text_size(px((self.item_font_size / 2).max(7) as f32))
                                     .text_color(rgb(theme.accent))
                                     .child("粘贴"),
                             ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_overflow(gpui::TextOverflow::Truncate("".into()))
-                            .text_size(px(self.item_font_size as f32))
-                            .text_color(rgb(text))
-                            .child(SharedString::from(preview)),
                     )
                     .on_click(cx.listener(move |_this, _event, window, _cx| {
                         if crate::platform::clipboard::set_clipboard_text(&value) {
@@ -155,26 +170,22 @@ impl Render for ClipboardView {
             .text_size(px(12.))
             .child(
                 div()
-                    .p(px(6.))
+                    .px(px(6.))
+                    .py(px(4.))
                     .flex()
                     .flex_col()
-                    .gap(px(5.))
+                    .gap(px(3.))
                     .child(
                         div()
                             .px(px(5.))
-                            .py(px(3.))
+                            .py(px(2.))
                             .rounded(px(4.))
                             .bg(rgb(card))
                             .border_1()
                             .border_color(rgb(border))
                             .child(self.query.clone()),
                     )
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(rgb(muted))
-                            .child("Win+V 打开 · 点击记录即可粘贴 · 按时间从新到旧排列"),
-                    ))
+            )
             .child(
                 div()
                     .flex_1()

@@ -17,7 +17,7 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         platform::log::write(&format!("PANIC: {info}"));
     }));
-    platform::log::write("=== claunch2 0.17.4 starting ===");
+    platform::log::write("=== claunch2 0.18.6 starting ===");
     platform::win::set_app_user_model_id("claunch2");
 
     let Some(instance) = platform::single_instance::attach_or_signal() else {
@@ -147,10 +147,8 @@ fn main() {
                             });
                         }
                         let sender = settings_tx.clone();
-                        let display_bounds = cx
-                            .update(|cx| cx.primary_display().map(|display| display.bounds()))
-                            .ok()
-                            .flatten();
+                        let displays = cx.update(|cx| cx.displays()).ok().unwrap_or_default();
+                        let display_bounds = displays.first().map(|display| display.bounds());
                         let (w, h, origin) = if let Some(bounds) = display_bounds {
                             let screen_w = f32::from(bounds.size.width);
                             let screen_h = f32::from(bounds.size.height);
@@ -227,10 +225,8 @@ fn main() {
 
                         let config = crate::config::load_or_create();
                         let sender = settings_tx.clone();
-                        let display_bounds = cx
-                            .update(|cx| cx.primary_display().map(|display| display.bounds()))
-                            .ok()
-                            .flatten();
+                        let displays = cx.update(|cx| cx.displays()).ok().unwrap_or_default();
+                        let display_bounds = displays.first().map(|display| display.bounds());
                         let (settings_w, settings_h, settings_origin) =
                             if let Some(bounds) = display_bounds {
                                 let screen_w = f32::from(bounds.size.width);
@@ -308,12 +304,25 @@ fn main() {
                         if !config.clipboard_enabled {
                             continue;
                         }
-                        // Capture the paste target before this process activates
-                        // or creates the clipboard window.
+                        // Capture the target first, before SQLite work or any
+                        // window creation, so the active find/search field does
+                        // not move under us.
                         let target = platform::win::focused_target_bounds();
-                        let placement = target.map(|bounds| {
-                            platform::win::clipboard_bounds_for_target(bounds, 440.0, 560.0)
-                        });
+                        let entry_count = platform::clipboard::load_entries(config.clipboard_max_entries).len();
+                        let clipboard_height = ui::clipboard::preferred_window_height(
+                            config.clipboard_display_count,
+                            entry_count,
+                            config.clipboard_item_font_size,
+                        );
+                        let placement = target
+                            .and_then(|bounds| {
+                                platform::win::clipboard_bounds_for_target_checked(
+                                    bounds, 440.0, clipboard_height,
+                                )
+                            })
+                            .or_else(|| {
+                                platform::win::clipboard_fallback_bounds(440.0, clipboard_height)
+                            });
                         if let Some((x, y, w, h)) = placement {
                             platform::log::write(&format!(
                                 "clipboard: opening near paste target at ({x:.0}, {y:.0}), {w:.0}x{h:.0}"
@@ -323,17 +332,22 @@ fn main() {
                         }
 
                         if let Some(active) = clipboard_handle {
-                            if active
+                            let hwnd_bits = active
                                 .update(cx, |_view, window, _cx| {
-                                    if let Some((x, y, w, h)) = placement {
-                                        platform::win::place_clipboard_at(
-                                            window, x, y, w, h, false,
-                                        );
-                                    }
-                                    window.activate_window()
+                                    platform::win::hwnd_isize(window)
                                 })
-                                .is_ok()
-                            {
+                                .ok()
+                                .flatten();
+                            if let Some(hwnd_bits) = hwnd_bits {
+                                if let Some((x, y, w, h)) = placement {
+                                    platform::win::place_clipboard_at_hwnd(
+                                        hwnd_bits, x, y, w, h, false,
+                                    );
+                                }
+                                let _ = active.update(cx, |_view, window, _cx| {
+                                    window.refresh();
+                                });
+                                platform::win::invalidate_hwnd(hwnd_bits);
                                 continue;
                             }
                             clipboard_handle = None;
@@ -341,17 +355,18 @@ fn main() {
                         let entries =
                             platform::clipboard::load_entries(config.clipboard_max_entries);
                         let theme = crate::theme::by_id(&config.theme);
-                        let display_bounds = cx
-                            .update(|cx| cx.primary_display().map(|display| display.bounds()))
-                            .ok()
-                            .flatten();
+                        let displays = cx.update(|cx| cx.displays()).ok().unwrap_or_default();
+                        let display_bounds = displays.first().map(|display| display.bounds());
+                        let display_id = placement.and_then(|(x, y, _, _)| {
+                            platform::win::display_for_point(&displays, x, y)
+                        });
                         let (w, h, origin) = if let Some((x, y, w, h)) = placement {
                             (w, h, point(px(x), px(y)))
                         } else if let Some(bounds) = display_bounds {
                             let screen_w = f32::from(bounds.size.width);
                             let screen_h = f32::from(bounds.size.height);
                             let width = 440.0_f32.min(screen_w - 32.0).max(320.0);
-                            let height = 560.0_f32.min(screen_h - 80.0).max(400.0);
+                            let height = clipboard_height.min(screen_h - 80.0).max(160.0);
                             (
                                 width,
                                 height,
@@ -361,28 +376,30 @@ fn main() {
                                 ),
                             )
                         } else {
-                            (440.0, 560.0, point(px(120.), px(80.)))
+                            (440.0, clipboard_height, point(px(120.), px(80.)))
                         };
                         let options = WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(Bounds {
                                 origin,
                                 size: size(px(w), px(h)),
                             })),
-                            window_min_size: Some(size(px(320.), px(400.))),
+                            window_min_size: Some(size(px(320.), px(160.))),
                             titlebar: Some(TitlebarOptions {
                                 title: Some("剪贴板历史".into()),
                                 ..Default::default()
                             }),
-                            focus: true,
-                            show: true,
+                            focus: false,
+                            show: false,
                             kind: WindowKind::Normal,
                             is_movable: true,
                             is_resizable: true,
                             is_minimizable: false,
                             window_background: WindowBackgroundAppearance::Opaque,
+                            display_id,
                             app_id: Some("claunch2".to_string()),
                             ..Default::default()
                         };
+                        let show_bounds = placement.unwrap_or((f32::from(origin.x), f32::from(origin.y), w, h));
                         match cx.open_window(options, move |window, cx| {
                             let view = cx.new(|cx| {
                                 ui::clipboard::ClipboardView::new(
@@ -393,11 +410,39 @@ fn main() {
                                     cx,
                                 )
                             });
-                            window.activate_window();
-                            window.focus(&view.read(cx).focus_handle(cx));
+                            // Keep the native window hidden until open_window has
+                            // attached this root view. The handle.update branch below
+                            // shows it and forces the first presented frame.
                             view
                         }) {
-                            Ok(handle) => clipboard_handle = Some(handle),
+                            Ok(handle) => {
+                                let hwnd_bits = handle
+                                    .update(cx, |_view, window, _cx| {
+                                        platform::win::hwnd_isize(window)
+                                    })
+                                    .ok()
+                                    .flatten();
+                                if let Some(hwnd_bits) = hwnd_bits {
+                                    // Show OUTSIDE handle.update: SetWindowPos sends
+                                    // WM_SIZE/WM_SHOWWINDOW synchronously, and GPUI's
+                                    // callbacks need to borrow App again to update
+                                    // viewport_size. Showing while App is borrowed made
+                                    // those callbacks fail and left the first frame
+                                    // transparent until a later activation.
+                                    platform::win::place_new_clipboard_window_hwnd(
+                                        hwnd_bits,
+                                        show_bounds.0,
+                                        show_bounds.1,
+                                        show_bounds.2,
+                                        show_bounds.3,
+                                    );
+                                    let _ = handle.update(cx, |_view, window, _cx| {
+                                        window.refresh();
+                                    });
+                                    platform::win::invalidate_hwnd(hwnd_bits);
+                                }
+                                clipboard_handle = Some(handle);
+                            }
                             Err(err) => platform::log::write(&format!(
                                 "failed to open clipboard window: {err:?}"
                             )),

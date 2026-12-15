@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 7,
   "rows": 2,
   "cols": 12,
   "pages": [
@@ -537,5 +537,6 @@
   "icon_size": 32,
   "label_size": 12,
   "show_labels": true,
-  "theme": "winc-paper"
+  "theme": "winc-paper",
+  "clipboard_display_count": 10
 }

@@ -123,17 +123,19 @@ enum StepperField {
     IconSize,
     LabelSize,
     ClipboardMaxEntries,
+    ClipboardDisplayCount,
     ClipboardFontSize,
 }
 
 impl StepperField {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Cols,
         Self::Rows,
         Self::HideDelay,
         Self::IconSize,
         Self::LabelSize,
         Self::ClipboardMaxEntries,
+        Self::ClipboardDisplayCount,
         Self::ClipboardFontSize,
     ];
 
@@ -145,6 +147,7 @@ impl StepperField {
             Self::IconSize => "icon-size",
             Self::LabelSize => "label-size",
             Self::ClipboardMaxEntries => "clipboard-max",
+            Self::ClipboardDisplayCount => "clipboard-display-count",
             Self::ClipboardFontSize => "clipboard-font",
         }
     }
@@ -156,7 +159,8 @@ impl StepperField {
             Self::HideDelay => "隐藏延迟（ms）",
             Self::IconSize => "图标大小（px）",
             Self::LabelSize => "标签字号（px）",
-            Self::ClipboardMaxEntries => "最多保留",
+            Self::ClipboardMaxEntries => "最多保留（存储）",
+            Self::ClipboardDisplayCount => "可见条数（滚动查看更多）",
             Self::ClipboardFontSize => "历史文字大小（px）",
         }
     }
@@ -177,6 +181,7 @@ impl StepperField {
             Self::IconSize => 16,
             Self::LabelSize => 8,
             Self::ClipboardMaxEntries => 10,
+            Self::ClipboardDisplayCount => 1,
             Self::ClipboardFontSize => 8,
         }
     }
@@ -189,6 +194,7 @@ impl StepperField {
             Self::IconSize => 48,
             Self::LabelSize => 18,
             Self::ClipboardMaxEntries => 1_000,
+            Self::ClipboardDisplayCount => 1_000,
             Self::ClipboardFontSize => 32,
         }
     }
@@ -201,6 +207,7 @@ impl StepperField {
             Self::IconSize => &[16, 20, 24, 28, 32, 36, 40, 44, 48],
             Self::LabelSize => &[8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
             Self::ClipboardMaxEntries => &[20, 50, 100, 150, 200, 300, 500],
+            Self::ClipboardDisplayCount => &[5, 10, 15, 20, 30, 50],
             Self::ClipboardFontSize => &[8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 28, 32],
         }
     }
@@ -213,6 +220,7 @@ impl StepperField {
             Self::IconSize => config.icon_size as u64,
             Self::LabelSize => config.label_size as u64,
             Self::ClipboardMaxEntries => config.clipboard_max_entries as u64,
+            Self::ClipboardDisplayCount => config.clipboard_display_count as u64,
             Self::ClipboardFontSize => config.clipboard_item_font_size as u64,
         }
     }
@@ -226,6 +234,7 @@ impl StepperField {
             Self::IconSize => config.icon_size = value as u32,
             Self::LabelSize => config.label_size = value as u32,
             Self::ClipboardMaxEntries => config.clipboard_max_entries = value as usize,
+            Self::ClipboardDisplayCount => config.clipboard_display_count = value as usize,
             Self::ClipboardFontSize => config.clipboard_item_font_size = value as u32,
         }
     }
@@ -968,7 +977,7 @@ impl SettingsView {
             return;
         }
         platform::log::write(&format!(
-            "settings saved: {} pages, {}x{}, theme={}, edge_click={}, auto_hide={}, pinned={}, clipboard={}, clipboard_persist={}, clipboard_limit={}, clipboard_font={}, hide_delay={}ms, topmost={}",
+            "settings saved: {} pages, {}x{}, theme={}, edge_click={}, auto_hide={}, pinned={}, clipboard={}, clipboard_persist={}, clipboard_limit={}, clipboard_display={}, clipboard_font={}, hide_delay={}ms, topmost={}",
             self.config.pages.len(),
             self.config.cols,
             self.config.rows,
@@ -979,6 +988,7 @@ impl SettingsView {
             self.config.clipboard_enabled,
             self.config.clipboard_persist,
             self.config.clipboard_max_entries,
+            self.config.clipboard_display_count,
             self.config.clipboard_item_font_size,
             self.config.hide_delay_ms,
             self.config.always_on_top
@@ -1667,7 +1677,7 @@ impl Render for SettingsView {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(MUTED))
-                            .child("v0.17.4"),
+                            .child("v0.18.6"),
                     ),
             )
             .child(
@@ -1887,8 +1897,11 @@ impl SettingsView {
                 })),
             )
             .child(div().h(px(3.)))
-            .child(section_title("最多保留"))
+            .child(section_title("最多保留（存储）"))
             .child(self.numeric_combo(StepperField::ClipboardMaxEntries, cx))
+            .child(div().h(px(3.)))
+            .child(section_title("显示条数"))
+            .child(self.numeric_combo(StepperField::ClipboardDisplayCount, cx))
             .child(div().h(px(3.)))
             .child(section_title("历史文字大小"))
             .child(self.numeric_combo(StepperField::ClipboardFontSize, cx))
@@ -2810,7 +2823,7 @@ impl SettingsView {
             )
             .child(div().h(px(3.)))
             .child(section_title("关于"))
-            .child(info_row("程序", "claunch2 v0.17.4"))
+            .child(info_row("程序", "claunch2 v0.18.6"))
             .child(info_row("参考", "CLaunch 4.2.6.0 (Pyonkichi)"))
             .child(info_row("UI", "Rust + GPUI / DirectComposition"))
             .child(info_row("日志", log_path))
