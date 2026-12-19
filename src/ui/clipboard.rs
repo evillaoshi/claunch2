@@ -42,6 +42,7 @@ impl ClipboardView {
         cx: &mut Context<Self>,
     ) -> Self {
         let query = cx.new(|cx| TextInput::new("搜索剪贴板历史", "", cx));
+        cx.observe(&query, |_this, _entity, cx| cx.notify()).detach();
         Self {
             entries,
             query,
@@ -55,6 +56,33 @@ impl ClipboardView {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.entries = crate::platform::clipboard::load_entries(self.limit);
         cx.notify();
+    }
+
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.query.read(cx).focus_handle(cx);
+        window.focus(&handle);
+    }
+
+    pub fn apply_search_command(
+        &mut self,
+        command: crate::platform::clipboard::SearchCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(command, crate::platform::clipboard::SearchCommand::Escape) {
+            crate::platform::clipboard::clear_panel_hwnd();
+            window.remove_window();
+            return;
+        }
+        self.query.update(cx, |input, cx| {
+            input.apply_search_command(command, window, cx);
+        });
+    }
+}
+
+impl Drop for ClipboardView {
+    fn drop(&mut self) {
+        crate::platform::clipboard::clear_panel_hwnd();
     }
 }
 
@@ -140,6 +168,7 @@ impl Render for ClipboardView {
                             ),
                     )
                     .on_click(cx.listener(move |_this, _event, window, _cx| {
+                        crate::platform::clipboard::clear_panel_hwnd();
                         if crate::platform::clipboard::set_clipboard_text(&value) {
                             crate::platform::clipboard::paste_to_target();
                         }

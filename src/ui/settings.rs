@@ -1677,7 +1677,7 @@ impl Render for SettingsView {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(MUTED))
-                            .child("v0.18.6"),
+                            .child("v0.18.22"),
                     ),
             )
             .child(
@@ -2823,7 +2823,7 @@ impl SettingsView {
             )
             .child(div().h(px(3.)))
             .child(section_title("关于"))
-            .child(info_row("程序", "claunch2 v0.18.6"))
+            .child(info_row("程序", "claunch2 v0.18.22"))
             .child(info_row("参考", "CLaunch 4.2.6.0 (Pyonkichi)"))
             .child(info_row("UI", "Rust + GPUI / DirectComposition"))
             .child(info_row("日志", log_path))

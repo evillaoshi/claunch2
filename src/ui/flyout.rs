@@ -1340,7 +1340,7 @@ impl Render for Flyout {
                 .item_drop
                 .filter(|(page, _)| *page == self.page)
                 .map(|(_, slot)| slot);
-            let is_insert_before = drop_slot == Some(index);
+            let is_drop_target = drop_slot == Some(index);
             let mut tile = div()
                 .id(SharedString::from(format!("tile-{}-{index}", self.page)))
                 .w(px(TILE_W))
@@ -1349,8 +1349,10 @@ impl Render for Flyout {
                 .flex_col()
                 .items_center()
                 .rounded(px(4.))
-                .when(is_insert_before, |this| {
-                    this.border_l_3().border_color(rgb(theme.accent))
+                .border_1()
+                .border_color(rgb(theme.border()))
+                .when(is_drop_target, |this| {
+                    this.border_2().border_color(rgb(theme.accent))
                 })
                 .can_drop(move |value, _, _| {
                     value.downcast_ref::<DragItem>().is_some()
@@ -1371,10 +1373,11 @@ impl Render for Flyout {
                         {
                             return;
                         }
-                        let center_x = bounds.origin.x + bounds.size.width / 2.0;
-                        // Dropping on the left half inserts before this tile;
-                        // right half inserts after it.
-                        let slot = if pos.x < center_x { index } else { index + 1 };
+                        // The drag preview is the same size as a tile and is
+                        // centred on the cursor, so the tile under the cursor
+                        // has the largest overlap. Drop on that tile directly
+                        // (same-page drops swap the two tiles).
+                        let slot = index;
                         let new_target = Some((this.page, slot));
                         if this.item_drop != new_target {
                             this.item_drop = new_target;
@@ -1521,8 +1524,10 @@ impl Render for Flyout {
                 .flex_col()
                 .items_center()
                 .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(theme.border()))
                 .when(drop_slot == Some(index), |this| {
-                    this.border_l_3().border_color(rgb(theme.accent))
+                    this.border_2().border_color(rgb(theme.accent))
                 })
                 .can_drop(move |value, _, _| {
                     value.downcast_ref::<DragItem>().is_some()
@@ -1543,10 +1548,11 @@ impl Render for Flyout {
                         {
                             return;
                         }
-                        let center_x = bounds.origin.x + bounds.size.width / 2.0;
-                        // Dropping on the left half inserts before this tile;
-                        // right half inserts after it.
-                        let slot = if pos.x < center_x { index } else { index + 1 };
+                        // The drag preview is the same size as a tile and is
+                        // centred on the cursor, so the tile under the cursor
+                        // has the largest overlap. Drop on that tile directly
+                        // (same-page drops swap the two tiles).
+                        let slot = index;
                         let new_target = Some((this.page, slot));
                         if this.item_drop != new_target {
                             this.item_drop = new_target;

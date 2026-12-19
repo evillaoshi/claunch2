@@ -1,11 +1,13 @@
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, LayoutId, MouseButton,
+    App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
+    LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
-    hsla, point, prelude::*, px, relative, rgb, rgba, size,
+    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
+    WrappedLineLayout, actions, div, fill, hsla, point, prelude::*, px, relative, rgb, rgba, size,
 };
 use unicode_segmentation::*;
 
@@ -37,6 +39,21 @@ pub struct TextInput {
     marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
+    /// Horizontal scroll offset so the caret/selection tail stays visible.
+    scroll_x: Cell<Pixels>,
+    /// Real painted line height (window.line_height()) used for mouse mapping.
+    last_line_height: Cell<Pixels>,
+    /// Byte offsets where each visual (wrapped) line starts.
+    wrap_line_starts: RefCell<Vec<usize>>,
+    /// Width of each visual wrap line for click mapping.
+    wrap_line_widths: RefCell<Vec<Pixels>>,
+    /// Grapheme boundary stops for single-line layout: (byte offset, x).
+    line_stops: RefCell<Vec<(usize, Pixels)>>,
+    /// Visible height of the box. Default one line; callers may request more.
+    height: Pixels,
+    /// When true the text wraps at the box width instead of scrolling
+    /// horizontally. Used by the multi-line arguments field.
+    wrap: bool,
     is_selecting: bool,
 }
 
@@ -57,8 +74,21 @@ impl TextInput {
             marked_range: None,
             last_layout: None,
             last_bounds: None,
+            scroll_x: Cell::new(px(0.)),
+            last_line_height: Cell::new(px(20.)),
+            wrap_line_starts: RefCell::new(Vec::new()),
+            wrap_line_widths: RefCell::new(Vec::new()),
+            line_stops: RefCell::new(Vec::new()),
+            height: px(22.),
+            wrap: false,
             is_selecting: false,
         }
+    }
+
+    pub fn with_height(mut self, height: Pixels) -> Self {
+        self.height = height;
+        self.wrap = true;
+        self
     }
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -72,6 +102,55 @@ impl TextInput {
 
     pub fn text(&self) -> &str {
         &self.content
+    }
+
+    pub fn apply_search_command(
+        &mut self,
+        command: crate::platform::clipboard::SearchCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::platform::clipboard::SearchCommand;
+        match command {
+            SearchCommand::Insert(text) => {
+                self.replace_text_in_range(None, &text, window, cx);
+            }
+            SearchCommand::Backspace => {
+                if self.selected_range.is_empty() {
+                    let previous = self.previous_boundary(self.cursor_offset());
+                    self.select_to(previous, cx);
+                }
+                self.replace_text_in_range(None, "", window, cx);
+            }
+            SearchCommand::Delete => {
+                if self.selected_range.is_empty() {
+                    let next = self.next_boundary(self.cursor_offset());
+                    self.select_to(next, cx);
+                }
+                self.replace_text_in_range(None, "", window, cx);
+            }
+            SearchCommand::Left => {
+                if self.selected_range.is_empty() {
+                    self.move_to(self.previous_boundary(self.cursor_offset()), cx);
+                } else {
+                    self.move_to(self.selected_range.start, cx);
+                }
+            }
+            SearchCommand::Right => {
+                if self.selected_range.is_empty() {
+                    self.move_to(self.next_boundary(self.selected_range.end), cx);
+                } else {
+                    self.move_to(self.selected_range.end, cx);
+                }
+            }
+            SearchCommand::Home => self.move_to(0, cx),
+            SearchCommand::End => self.move_to(self.content.len(), cx),
+            SearchCommand::SelectAll => {
+                self.move_to(0, cx);
+                self.select_to(self.content.len(), cx);
+            }
+            SearchCommand::Escape => {}
+        }
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -206,22 +285,61 @@ impl TextInput {
         }
     }
 
+    fn wrapped_index_for_point(&self, local: Point<Pixels>, bounds: &Bounds<Pixels>) -> usize {
+        let starts = self.wrap_line_starts.borrow();
+        let widths = self.wrap_line_widths.borrow();
+        let lines = starts.len().max(1);
+        let line_height = self.last_line_height.get();
+        let visual_line = (local.y / line_height) as usize;
+        let visual_line = visual_line.min(lines - 1);
+        let start_byte = starts.get(visual_line).copied().unwrap_or(0);
+        let _ = widths; // kept for compatibility; real x comes from the layout below
+        let real_line_start_x = self
+            .last_layout
+            .as_ref()
+            .map(|line| line.x_for_index(start_byte))
+            .unwrap_or(px(0.));
+        let x_in_line = local.x + real_line_start_x;
+        let idx = self
+            .last_layout
+            .as_ref()
+            .map(|line| line.closest_index_for_x(x_in_line))
+            .unwrap_or(start_byte);
+        idx.max(start_byte).min(self.content.len())
+    }
+
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
         if self.content.is_empty() {
             return 0;
         }
 
-        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
-        else {
+        let Some(bounds) = self.last_bounds.as_ref() else {
             return 0;
         };
-        if position.y < bounds.top() {
-            return 0;
+        let local = point(position.x - bounds.left(), position.y - bounds.top());
+        if self.wrap {
+            if !self.wrap_line_starts.borrow().is_empty() {
+                let idx = self.wrapped_index_for_point(local, bounds);
+                return idx.min(self.content.len());
+            }
         }
-        if position.y > bounds.bottom() {
-            return self.content.len();
+        // Single-line fields map only by x (same as Winc
+        // FieldView::position_at_point): dragging above/below the short box must
+        // not collapse the selection to 0 or jump it to the end.
+        let x = position.x - bounds.left() + self.scroll_x.get();
+        let stops = self.line_stops.borrow();
+        if !stops.is_empty() {
+            let idx = stops
+                .iter()
+                .min_by_key(|(_, sx)| (*sx - x).abs())
+                .map(|(pos, _)| *pos)
+                .unwrap_or(0);
+            return idx.min(self.content.len());
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        self.last_layout
+            .as_ref()
+            .map(|line| line.closest_index_for_x(x))
+            .unwrap_or(0)
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -410,13 +528,53 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let line_point = self.last_bounds?.localize(&point)?;
+        let bounds = self.last_bounds?;
+        let line_point = bounds.localize(&point)?;
+        if self.wrap {
+            if !self.wrap_line_starts.borrow().is_empty() {
+                let idx = self.wrapped_index_for_point(line_point, &bounds);
+                return Some(self.offset_to_utf16(idx.min(self.content.len())));
+            }
+        }
         let last_layout = self.last_layout.as_ref()?;
-
-        assert_eq!(last_layout.text, self.content);
-        let utf8_index = last_layout.index_for_x(point.x - line_point.x)?;
+        let utf8_index = last_layout.index_for_x(line_point.x + self.scroll_x.get())?;
         Some(self.offset_to_utf16(utf8_index))
     }
+}
+
+/// Returns the caret position (x, y) for a byte index inside a wrapped line.
+fn wrapped_caret_point(
+    layout: &WrappedLineLayout,
+    unwrapped: &ShapedLine,
+    index: usize,
+    line_height: Pixels,
+) -> Point<Pixels> {
+    // Which visual (wrapped) line does this caret index fall on?
+    let boundaries = layout.wrap_boundaries();
+    let mut wrap_line = 0usize;
+    for boundary in boundaries {
+        let run = &layout.runs()[boundary.run_ix];
+        let glyph = &run.glyphs[boundary.glyph_ix];
+        if glyph.index <= index {
+            wrap_line += 1;
+        } else {
+            break;
+        }
+    }
+    // Absolute x in the unwrapped line: GPUI's x_for_index returns the glyph's
+    // left edge for an index inside the text, and the line's right edge when
+    // the index is at the end. That is exactly the caret semantics we need.
+    let absolute_x = unwrapped.x_for_index(index);
+    // The first glyph of a visual line starts at this absolute x; subtract it
+    // so the caret is positioned relative to the visual line's left edge.
+    let line_start_x = if wrap_line > 0 {
+        let boundary = &boundaries[wrap_line - 1];
+        let run = &layout.runs()[boundary.run_ix];
+        run.glyphs[boundary.glyph_ix].position.x
+    } else {
+        px(0.)
+    };
+    point(absolute_x - line_start_x, line_height * wrap_line as f32)
 }
 
 struct TextElement {
@@ -425,8 +583,11 @@ struct TextElement {
 
 struct PrepaintState {
     line: Option<ShapedLine>,
+    wrapped_lines: Option<smallvec::SmallVec<[WrappedLine; 1]>>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
+    selection_rects: Vec<Bounds<Pixels>>,
+    scroll_x: Pixels,
 }
 
 impl IntoElement for TextElement {
@@ -458,7 +619,7 @@ impl Element for TextElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
+        style.size.height = self.input.read(cx).height.into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -519,44 +680,182 @@ impl Element for TextElement {
         };
 
         let font_size = style.font_size.to_pixels(window.rem_size());
+        let max_lines = (input.height / window.line_height()).max(1.0) as usize;
+        let wrap_width = if input.wrap {
+            Some((bounds.size.width - px(2.)).max(px(1.)))
+        } else {
+            None
+        };
+        let wrapped_lines = if input.wrap {
+            window
+                .text_system()
+                .shape_text(
+                    display_text.clone(),
+                    font_size,
+                    &runs,
+                    wrap_width,
+                    Some(max_lines),
+                )
+                .ok()
+        } else {
+            None
+        };
+        if let Some(ref lines) = wrapped_lines {
+            let layout = &**&lines[0];
+            let mut starts = vec![0usize];
+            let mut widths = vec![layout.width()];
+            for boundary in layout.wrap_boundaries() {
+                let run = &layout.runs()[boundary.run_ix];
+                let glyph = &run.glyphs[boundary.glyph_ix];
+                starts.push(glyph.index);
+                widths.push(layout.width());
+            }
+            *input.wrap_line_starts.borrow_mut() = starts;
+            *input.wrap_line_widths.borrow_mut() = widths;
+        } else {
+            input.wrap_line_starts.borrow_mut().clear();
+            input.wrap_line_widths.borrow_mut().clear();
+        }
+        // Caret math uses the unwrapped line so offsets map 1:1 to content.
         let line = window
             .text_system()
             .shape_line(display_text, font_size, &runs, None);
 
-        let cursor_pos = line.x_for_index(cursor);
+        if !input.wrap {
+            let mut stops = input.line_stops.borrow_mut();
+            stops.clear();
+            if !input.content.is_empty() {
+                stops.push((0, px(0.)));
+                let mut glyphs = line
+                    .runs
+                    .iter()
+                    .flat_map(|run| run.glyphs.iter())
+                    .peekable();
+                for (start, grapheme) in input.content.grapheme_indices(true) {
+                    let end = start + grapheme.len();
+                    while let Some(glyph) = glyphs.peek() {
+                        if glyph.index < end {
+                            glyphs.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    let x = glyphs.peek().map(|glyph| glyph.position.x).unwrap_or(line.width);
+                    stops.push((end, x));
+                }
+            }
+        } else {
+            input.line_stops.borrow_mut().clear();
+        }
+
+        let wrapped_layout = wrapped_lines
+            .as_ref()
+            .and_then(|lines| lines.first())
+            .map(|line| &**line);
+        let line_height = window.line_height();
+        input.last_line_height.set(line_height);
+        let cursor_point = if let Some(layout) = wrapped_layout {
+            wrapped_caret_point(layout, &line, cursor, line_height)
+        } else {
+            point(line.x_for_index(cursor), px(0.))
+        };
+        let cursor_pos = cursor_point.x;
+        let visible_width = bounds.size.width;
+        // Wrapped text is painted at bounds.origin without any horizontal scroll.
+        // Keep selection/caret coordinates in the same space by forcing scroll_x=0
+        // in wrap mode; otherwise long (more than two visual lines) content gets
+        // shifted/clipped selections and visually misses tail characters.
+        let mut scroll_x = px(0.);
+        if !input.wrap && visible_width > px(0.) {
+            scroll_x = input.scroll_x.get();
+            if cursor_pos + px(4.) > visible_width + scroll_x {
+                scroll_x = cursor_pos + px(4.) - visible_width;
+            }
+            if cursor_pos < scroll_x + px(4.) {
+                scroll_x = (cursor_pos - px(4.)).max(px(0.));
+            }
+        }
+        if !input.wrap {
+            let max_scroll = (line.width + px(4.) - visible_width).max(px(0.));
+            if scroll_x > max_scroll {
+                scroll_x = max_scroll;
+            }
+        }
+        input.scroll_x.set(scroll_x);
+        let mut selection_rects: Vec<Bounds<Pixels>> = Vec::new();
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
                 Some(fill(
                     Bounds::new(
-                        point(bounds.left() + cursor_pos, bounds.top()),
-                        size(px(1.), bounds.bottom() - bounds.top()),
+                        point(
+                            bounds.left() + cursor_point.x - scroll_x,
+                            bounds.top() + cursor_point.y,
+                        ),
+                        size(px(1.), line_height),
                     ),
                     gpui::blue(),
                 )),
             )
         } else {
-            (
-                Some(fill(
-                    Bounds::from_corners(
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.start),
-                            bounds.top(),
-                        ),
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.end),
-                            bounds.bottom(),
-                        ),
-                    ),
-                    rgba(0x3311ff30),
-                )),
-                None,
-            )
+            if let Some(layout) = wrapped_layout {
+                let boundaries = layout.wrap_boundaries();
+                let mut line_starts: Vec<usize> = vec![0];
+                for boundary in boundaries {
+                    let run = &layout.runs()[boundary.run_ix];
+                    let glyph = &run.glyphs[boundary.glyph_ix];
+                    line_starts.push(glyph.index);
+                }
+                line_starts.push(layout.len());
+                let line_count = line_starts.len() - 1;
+                let text_end_x = line.x_for_index(layout.len());
+                for visual in 0..line_count {
+                    let ls = line_starts[visual];
+                    let le = line_starts[visual + 1];
+                    if selected_range.end <= ls || selected_range.start >= le {
+                        continue;
+                    }
+                    let from_idx = selected_range.start.max(ls);
+                    let to_idx = if selected_range.end < le { selected_range.end } else { le };
+                    let from_abs = line.x_for_index(from_idx);
+                    let to_abs = if to_idx >= layout.len() { text_end_x.max(from_abs) } else { line.x_for_index(to_idx) };
+                    let line_start_x = if visual > 0 {
+                        let boundary = &boundaries[visual - 1];
+                        let run = &layout.runs()[boundary.run_ix];
+                        run.glyphs[boundary.glyph_ix].position.x
+                    } else {
+                        px(0.)
+                    };
+                    selection_rects.push(Bounds::from_corners(
+                        point(bounds.left() + from_abs - line_start_x - scroll_x, bounds.top() + line_height * visual as f32),
+                        point(bounds.left() + to_abs - line_start_x - scroll_x, bounds.top() + line_height * (visual + 1) as f32),
+                    ));
+                }
+            } else {
+                let stops = input.line_stops.borrow();
+                let x_at = |pos: usize| {
+                    stops
+                        .iter()
+                        .find(|(p, _)| *p >= pos)
+                        .map(|(_, x)| *x)
+                        .unwrap_or_else(|| line.x_for_index(pos))
+                };
+                let start = x_at(selected_range.start);
+                let end = x_at(selected_range.end);
+                selection_rects.push(Bounds::from_corners(
+                    point(bounds.left() + start - scroll_x, bounds.top()),
+                    point(bounds.left() + end - scroll_x, bounds.bottom()),
+                ));
+            }
+            (None, None)
         };
         PrepaintState {
             line: Some(line),
+            wrapped_lines,
             cursor,
             selection,
+            selection_rects,
+            scroll_x,
         }
     }
 
@@ -576,14 +875,79 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
+        // Track an active drag at window level, like Winc's global Drag::Field.
+        // The element's own on_mouse_move only fires while the pointer is hovered;
+        // the single-line box is only ~22px tall, so leaving it would freeze the
+        // selection at the last inside position and show an incomplete selection.
+        let drag_move_input = self.input.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+            if phase != DispatchPhase::Capture {
+                return;
+            }
+            if !drag_move_input.read(cx).is_selecting {
+                return;
+            }
+            drag_move_input.update(cx, |input, cx| {
+                if input.is_selecting {
+                    let index = input.index_for_mouse_position(event.position);
+                    input.select_to(index, cx);
+                }
+            });
+        });
+        let drag_up_input = self.input.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+            if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                return;
+            }
+            if !drag_up_input.read(cx).is_selecting {
+                return;
+            }
+            drag_up_input.update(cx, |input, cx| {
+                if input.is_selecting {
+                    let index = input.index_for_mouse_position(event.position);
+                    input.select_to(index, cx);
+                    input.is_selecting = false;
+                    cx.notify();
+                }
+            });
+        });
+        let focused = focus_handle.is_focused(window);
+        for rect in prepaint.selection_rects.drain(..) {
+            if focused {
+                window.paint_quad(fill(rect, rgba(0x3311ff30)))
+            }
+        }
         if let Some(selection) = prepaint.selection.take() {
             window.paint_quad(selection)
         }
         let line = prepaint.line.take().unwrap();
-        line.paint(bounds.origin, window.line_height(), window, cx)
+        let wrapped_lines = prepaint.wrapped_lines.take();
+        let scroll_x = prepaint.scroll_x;
+        if let Some(lines) = wrapped_lines {
+            let line_height = window.line_height();
+            for wrapped in lines.iter() {
+                wrapped
+                    .paint(
+                        bounds.origin,
+                        line_height,
+                        gpui::TextAlign::Left,
+                        Some(bounds),
+                        window,
+                        cx,
+                    )
+                    .unwrap();
+            }
+        } else {
+            line.paint(
+                point(bounds.origin.x - scroll_x, bounds.origin.y),
+                window.line_height(),
+                window,
+                cx,
+            )
             .unwrap();
+        }
 
-        if focus_handle.is_focused(window)
+        if focused
             && let Some(cursor) = prepaint.cursor.take()
         {
             window.paint_quad(cursor);
@@ -629,9 +993,10 @@ impl Render for TextInput {
             .text_size(px(12.))
             .child(
                 div()
-                    .h(px(22.))
+                    .h(self.height)
                     .w_full()
                     .px(px(6.))
+                    .overflow_hidden()
                     .child(TextElement { input: cx.entity() }),
             )
     }

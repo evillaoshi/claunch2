@@ -17,7 +17,7 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         platform::log::write(&format!("PANIC: {info}"));
     }));
-    platform::log::write("=== claunch2 0.18.6 starting ===");
+    platform::log::write("=== claunch2 0.18.22 starting ===");
     platform::win::set_app_user_model_id("claunch2");
 
     let Some(instance) = platform::single_instance::attach_or_signal() else {
@@ -299,6 +299,13 @@ fn main() {
                             let _ = active.update(cx, |view, _window, cx| view.reload(cx));
                         }
                     }
+                    platform::clipboard::ClipboardEvent::Search(command) => {
+                        if let Some(active) = clipboard_handle {
+                            let _ = active.update(cx, |view, window, cx| {
+                                view.apply_search_command(command, window, cx);
+                            });
+                        }
+                    }
                     platform::clipboard::ClipboardEvent::Show => {
                         let config = config::load_or_create();
                         if !config.clipboard_enabled {
@@ -344,12 +351,15 @@ fn main() {
                                         hwnd_bits, x, y, w, h, false,
                                     );
                                 }
-                                let _ = active.update(cx, |_view, window, _cx| {
+                                let _ = active.update(cx, |view, window, cx| {
                                     window.refresh();
+                                    view.focus_search(window, cx);
                                 });
                                 platform::win::invalidate_hwnd(hwnd_bits);
+                                platform::clipboard::note_panel_hwnd(hwnd_bits);
                                 continue;
                             }
+                            platform::clipboard::clear_panel_hwnd();
                             clipboard_handle = None;
                         }
                         let entries =
@@ -436,10 +446,12 @@ fn main() {
                                         show_bounds.2,
                                         show_bounds.3,
                                     );
-                                    let _ = handle.update(cx, |_view, window, _cx| {
+                                    let _ = handle.update(cx, |view, window, cx| {
                                         window.refresh();
+                                        view.focus_search(window, cx);
                                     });
                                     platform::win::invalidate_hwnd(hwnd_bits);
+                                    platform::clipboard::note_panel_hwnd(hwnd_bits);
                                 }
                                 clipboard_handle = Some(handle);
                             }

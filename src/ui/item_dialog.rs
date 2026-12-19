@@ -49,6 +49,7 @@ impl ItemPropertiesView {
         let command = cx.new(|cx| TextInput::new("程序或文件路径", item.command.clone(), cx));
         let args = cx.new(|cx| {
             TextInput::new("参数（可选）", item.args.clone().unwrap_or_default(), cx)
+                .with_height(px(44.))
         });
         let workdir = cx.new(|cx| {
             TextInput::new(
@@ -144,22 +145,6 @@ impl Render for ItemPropertiesView {
                     window.remove_window();
                 }
             }))
-            .child(
-                div()
-                    .h(px(48.))
-                    .px(px(16.))
-                    .flex()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child("程序属性"),
-                    ),
-            )
             .child(
                 div()
                     .flex_1()

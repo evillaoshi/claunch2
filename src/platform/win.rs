@@ -29,8 +29,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, GUITHREADINFO, GWL_EXSTYLE,
     HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, PostMessageW, SetWindowLongPtrW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, SW_HIDE, SW_RESTORE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, WM_NCLBUTTONDOWN, WM_PAINT, WS_EX_NOACTIVATE,
+    SetForegroundWindow, SetWindowPos, ShowWindow, SW_HIDE, SW_RESTORE, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WM_NCLBUTTONDOWN,
+    WM_PAINT, WS_EX_NOACTIVATE,
 };
 use windows::core::PCWSTR;
 
@@ -709,6 +710,30 @@ pub fn place_new_clipboard_window_hwnd(
         super::log::write(&format!(
             "clipboard placement: new window corrected to ({x},{y}) outer {width}x{height} scale={scale}"
         ));
+    }
+}
+
+/// Removes WS_EX_NOACTIVATE after the first frame has been shown.
+/// The window still does not steal focus on creation (we never activate it),
+/// but an explicit click by the user can now activate it so the search box
+/// receives keyboard input.
+pub fn enable_activation_hwnd(hwnd_bits: isize) {
+    unsafe {
+        let h = HWND(hwnd_bits as *mut c_void);
+        let ex_style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let new_style = ex_style & !(WS_EX_NOACTIVATE.0 as isize);
+        if new_style != ex_style {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, new_style);
+            let _ = SetWindowPos(
+                h,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
     }
 }
 

@@ -16,15 +16,16 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, keybd_event,
-    KEYEVENTF_KEYUP,
+    GetAsyncKeyState, GetKeyboardLayout, GetKeyState, ToUnicodeEx, VK_BACK, VK_CAPITAL,
+    VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN,
+    VK_RIGHT, VK_RWIN, VK_SHIFT, keybd_event, KEYEVENTF_KEYUP,
 };
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
-    KBDLLHOOKSTRUCT, MSG, PostQuitMessage, RegisterClassW, SetWindowsHookExW,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_CLIPBOARDUPDATE, WM_DESTROY, WM_KEYDOWN,
-    WM_SYSKEYDOWN, WNDCLASSW,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow,
+    GetMessageW, GetWindowThreadProcessId, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PostQuitMessage,
+    RegisterClassW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_CLIPBOARDUPDATE,
+    WM_DESTROY, WM_KEYDOWN, WM_SYSKEYDOWN, WNDCLASSW,
 };
 use windows::core::w;
 
@@ -37,10 +38,24 @@ pub struct ClipboardEntry {
 }
 
 #[derive(Clone, Debug)]
+pub enum SearchCommand {
+    Insert(String),
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Home,
+    End,
+    SelectAll,
+    Escape,
+}
+
+#[derive(Clone, Debug)]
 pub enum ClipboardEvent {
     /// History was updated; an open panel should reload its list.
     Changed,
     Show,
+    Search(SearchCommand),
 }
 
 static SENDER: OnceLock<async_channel::Sender<ClipboardEvent>> = OnceLock::new();
@@ -58,6 +73,100 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 static SUPPRESS_ONCE: AtomicBool = AtomicBool::new(false);
 static LAST_SEQ: AtomicU32 = AtomicU32::new(0);
 static LIMIT: AtomicUsize = AtomicUsize::new(100);
+/// HWND of the visible Win+V clipboard panel. While non-zero, the low-level
+/// keyboard hook forwards keys to this window without activating it, so the
+/// original target window remains active (Ozone's find popup stays open).
+static PANEL_HWND: AtomicIsize = AtomicIsize::new(0);
+
+pub fn note_panel_hwnd(hwnd_bits: isize) {
+    PANEL_HWND.store(hwnd_bits, Ordering::Relaxed);
+    crate::platform::log::write(&format!("clipboard: search keyboard capture armed hwnd={hwnd_bits}"));
+}
+
+pub fn clear_panel_hwnd() {
+    if PANEL_HWND.swap(0, Ordering::Relaxed) != 0 {
+        crate::platform::log::write("clipboard: search keyboard capture disarmed");
+    }
+}
+
+unsafe fn forward_search_key(key: &KBDLLHOOKSTRUCT, down: bool) -> bool {
+    if !down {
+        return true;
+    }
+    let vk = key.vkCode;
+    let ctrl = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+    let alt = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+    let win = (GetAsyncKeyState(VK_LWIN.0 as i32) as u16 & 0x8000) != 0
+        || (GetAsyncKeyState(VK_RWIN.0 as i32) as u16 & 0x8000) != 0;
+
+    let command = if vk == VK_BACK.0 as u32 {
+        Some(SearchCommand::Backspace)
+    } else if vk == VK_DELETE.0 as u32 {
+        Some(SearchCommand::Delete)
+    } else if vk == VK_LEFT.0 as u32 {
+        Some(SearchCommand::Left)
+    } else if vk == VK_RIGHT.0 as u32 {
+        Some(SearchCommand::Right)
+    } else if vk == VK_HOME.0 as u32 {
+        Some(SearchCommand::Home)
+    } else if vk == VK_END.0 as u32 {
+        Some(SearchCommand::End)
+    } else if vk == VK_ESCAPE.0 as u32 {
+        Some(SearchCommand::Escape)
+    } else if vk == VK_RETURN.0 as u32 {
+        None
+    } else if ctrl && vk == 'A' as u32 {
+        Some(SearchCommand::SelectAll)
+    } else {
+        None
+    };
+
+    if let Some(command) = command {
+        if let Some(sender) = SENDER.get() {
+            let _ = sender.try_send(ClipboardEvent::Search(command));
+        }
+        return true;
+    }
+
+    // Modifier-only keys and modified chords should not insert text.
+    if ctrl || alt || win
+        || matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0x14 | 0x90 | 0x91)
+    {
+        return true;
+    }
+
+    let mut keyboard_state = [0u8; 256];
+    let shift = (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+    if shift {
+        keyboard_state[VK_SHIFT.0 as usize] = 0x80;
+    }
+    if (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0 {
+        keyboard_state[VK_CAPITAL.0 as usize] = 0x01;
+    }
+    let foreground = GetForegroundWindow();
+    let thread = if foreground.0.is_null() {
+        0
+    } else {
+        GetWindowThreadProcessId(foreground, None)
+    };
+    let layout = GetKeyboardLayout(thread);
+    let mut buffer = [0u16; 8];
+    let count = ToUnicodeEx(
+        vk,
+        key.scanCode,
+        &keyboard_state,
+        &mut buffer,
+        0,
+        Some(layout),
+    );
+    if count > 0 {
+        let text = String::from_utf16_lossy(&buffer[..count as usize]);
+        if let Some(sender) = SENDER.get() {
+            let _ = sender.try_send(ClipboardEvent::Search(SearchCommand::Insert(text)));
+        }
+    }
+    true
+}
 
 /// Consumes the one-shot suppression flag from the UI event loop.
 pub fn consume_suppressed_hotkey() -> bool {
@@ -471,50 +580,57 @@ unsafe extern "system" fn win_v_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         return CallNextHookEx(None, code, wparam, lparam);
     }
     let key = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-    if key.vkCode != 'V' as u32 {
+    if key.flags.contains(LLKHF_INJECTED) {
         return CallNextHookEx(None, code, wparam, lparam);
     }
-    let down = wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN;
-    let allowed = ENABLED.load(Ordering::Relaxed);
-    static CHORD: std::sync::Mutex<Chord> = std::sync::Mutex::new(Chord { held: false });
-    let Ok(mut chord) = CHORD.lock() else {
-        return CallNextHookEx(None, code, wparam, lparam);
-    };
-    if chord.held {
-        if !down {
-            chord.held = false;
-            SUPPRESS_ONCE.store(false, Ordering::Relaxed);
+    let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+
+    if key.vkCode == 'V' as u32 {
+        let allowed = ENABLED.load(Ordering::Relaxed);
+        static CHORD: std::sync::Mutex<Chord> = std::sync::Mutex::new(Chord { held: false });
+        let Ok(mut chord) = CHORD.lock() else {
+            return CallNextHookEx(None, code, wparam, lparam);
+        };
+        if chord.held {
+            if !down {
+                chord.held = false;
+                SUPPRESS_ONCE.store(false, Ordering::Relaxed);
+            }
+            return LRESULT(1);
         }
+        let win = ((GetAsyncKeyState(VK_LWIN.0 as i32) as u16
+                | GetAsyncKeyState(VK_RWIN.0 as i32) as u16)
+                & 0x8000)
+            != 0;
+        let other = ((GetAsyncKeyState(VK_CONTROL.0 as i32) as u16
+                | GetAsyncKeyState(VK_MENU.0 as i32) as u16
+                | GetAsyncKeyState(VK_SHIFT.0 as i32) as u16)
+                & 0x8000)
+            != 0;
+        if down && win && !other && allowed {
+            chord.held = true;
+            if let Some(target) = crate::platform::win::capture_paste_target() {
+                remember_paste_target(target);
+            } else if !crate::platform::win::foreground_is_self() {
+                PASTE_FOREGROUND.store(0, Ordering::Relaxed);
+                PASTE_FOCUS.store(0, Ordering::Relaxed);
+                PASTE_THREAD.store(0, Ordering::Relaxed);
+                PASTE_ACTIVE.store(0, Ordering::Relaxed);
+                PASTE_CARET_VALID.store(false, Ordering::Relaxed);
+            }
+            keybd_event(0xE8, 0, Default::default(), 0);
+            keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+            if let Some(sender) = SENDER.get() {
+                let _ = sender.try_send(ClipboardEvent::Show);
+            }
+            return LRESULT(1);
+        }
+    }
+
+    if PANEL_HWND.load(Ordering::Relaxed) != 0 {
+        forward_search_key(key, down);
         return LRESULT(1);
     }
-    let win = ((GetAsyncKeyState(VK_LWIN.0 as i32) as u16
-            | GetAsyncKeyState(VK_RWIN.0 as i32) as u16)
-            & 0x8000)
-        != 0;
-    let other = ((GetAsyncKeyState(VK_CONTROL.0 as i32) as u16
-        | GetAsyncKeyState(VK_MENU.0 as i32) as u16
-        | GetAsyncKeyState(VK_SHIFT.0 as i32) as u16)
-        & 0x8000)
-        != 0;
-    if down && win && !other && allowed {
-        chord.held = true;
-        // Capture the paste target before the clipboard window takes focus.
-        if let Some(target) = crate::platform::win::capture_paste_target() {
-            remember_paste_target(target);
-        } else if !crate::platform::win::foreground_is_self() {
-            PASTE_FOREGROUND.store(0, Ordering::Relaxed);
-            PASTE_FOCUS.store(0, Ordering::Relaxed);
-            PASTE_THREAD.store(0, Ordering::Relaxed);
-            PASTE_ACTIVE.store(0, Ordering::Relaxed);
-            PASTE_CARET_VALID.store(false, Ordering::Relaxed);
-        }
-        // Consume the Windows chord so Start does not open when Win is released.
-        keybd_event(0xE8, 0, Default::default(), 0);
-        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
-        if let Some(sender) = SENDER.get() {
-            let _ = sender.try_send(ClipboardEvent::Show);
-        }
-        return LRESULT(1);
-    }
+
     CallNextHookEx(None, code, wparam, lparam)
 }
