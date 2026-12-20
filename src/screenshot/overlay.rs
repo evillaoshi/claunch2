@@ -459,7 +459,7 @@ impl OverlayView {
         }
         // Open a topmost pinned window at the bottom-left corner of the selection.
         let pos = (sel.0, sel.1);
-        crate::screenshot::pin::start(bgra, w, h, pos.0, pos.1, cx);
+        crate::screenshot::pin::start(bgra, w, h, pos.0, pos.1, crate::config::screenshot_pin_auto_ocr(), cx);
         crate::platform::log::write(&format!("pin: created {}x{} at ({},{})", w, h, pos.0, pos.1));
         self.done = true;
         window.remove_window();

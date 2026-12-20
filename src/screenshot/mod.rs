@@ -1,4 +1,5 @@
 pub mod capture;
+pub mod ocr;
 pub mod control_scan;
 pub mod export;
 pub mod longshot;

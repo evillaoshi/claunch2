@@ -18,7 +18,7 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         platform::log::write(&format!("PANIC: {info}"));
     }));
-    platform::log::write("=== claunch2 0.19.40 starting ===");
+    platform::log::write("=== claunch2 0.19.49 starting ===");
     platform::win::set_app_user_model_id("claunch2");
 
     let Some(instance) = platform::single_instance::attach_or_signal() else {

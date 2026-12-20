@@ -72,6 +72,9 @@ pub struct AppConfig {
     /// Whether the global screenshot hotkey is active.
     #[serde(default = "default_true")]
     pub screenshot_hotkey_enabled: bool,
+    /// Automatically run OCR after creating a pinned screenshot.
+    #[serde(default = "default_true")]
+    pub screenshot_pin_auto_ocr: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -133,6 +136,7 @@ pub fn screenshot_paste_as_file() -> bool { load_or_create().screenshot_paste_as
 pub fn screenshot_file_format() -> u32 { load_or_create().screenshot_file_format }
 pub fn screenshot_hotkey() -> String { load_or_create().screenshot_hotkey.clone() }
 pub fn screenshot_hotkey_enabled() -> bool { load_or_create().screenshot_hotkey_enabled }
+pub fn screenshot_pin_auto_ocr() -> bool { load_or_create().screenshot_pin_auto_ocr }
 fn default_cols() -> usize { 12 }
 
 /// Portable config location: the directory containing the executable, not
@@ -277,6 +281,12 @@ pub fn load_or_create() -> AppConfig {
                     let _ = save(&config);
                     crate::platform::log::write("migrated config to version 11 (screenshot hotkey toggle)");
                 }
+                if config.version < 12 {
+                    config.version = 12;
+                    config.screenshot_pin_auto_ocr = true;
+                    let _ = save(&config);
+                    crate::platform::log::write("migrated config to version 12 (automatic pin OCR)");
+                }
                 if config.theme.trim().is_empty() || !crate::theme::exists(&config.theme) {
                     config.theme = default_theme();
                 }
@@ -360,7 +370,7 @@ pub fn default_config() -> AppConfig {
     // Mirrors the supplied CLaunch.ini: three pages, with the original five
     // button registrations on Page 1. Empty pages keep their slots.
     AppConfig {
-        version: 11,
+        version: 12,
         rows: 2,
         cols: 12,
         caption: default_caption(),
@@ -383,6 +393,7 @@ pub fn default_config() -> AppConfig {
         screenshot_file_format: 0,
         screenshot_hotkey: default_screenshot_hotkey(),
         screenshot_hotkey_enabled: true,
+        screenshot_pin_auto_ocr: true,
         pages: vec![
             PageConfig {
                 name: "Page 1".to_string(),

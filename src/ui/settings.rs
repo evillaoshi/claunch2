@@ -1784,7 +1784,7 @@ impl Render for SettingsView {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(MUTED))
-                            .child("v0.19.40"),
+                            .child("v0.19.49"),
                     ),
             )
             .child(
@@ -2039,6 +2039,14 @@ impl SettingsView {
                 this.mark_dirty(cx);
             })))
             .child(div().h(px(3.)))
+            .child(switch_row(
+                "screenshot-pin-auto-ocr",
+                "钉图后自动识别文字",
+                self.config.screenshot_pin_auto_ocr,
+            ).on_click(cx.listener(|this, _event, _window, cx| {
+                this.config.screenshot_pin_auto_ocr = !this.config.screenshot_pin_auto_ocr;
+                this.mark_dirty(cx);
+            })))
             .child(section_title("截图"))
             .child(hint(
                 "全局快捷键启动截图，也可从托盘菜单「截图」启动。框选后 Enter/Ctrl+C 复制，Ctrl+S 保存，Esc 取消；工具快捷键 V/R/O/A/P/H/N/M。",
@@ -2982,7 +2990,7 @@ impl SettingsView {
             )
             .child(div().h(px(3.)))
             .child(section_title("关于"))
-            .child(info_row("程序", "claunch2 v0.19.40"))
+            .child(info_row("程序", "claunch2 v0.19.49"))
             .child(info_row("参考", "CLaunch 4.2.6.0 (Pyonkichi)"))
             .child(info_row("UI", "Rust + GPUI / DirectComposition"))
             .child(info_row("日志", log_path))

@@ -115,3 +115,17 @@ tools/                      CLaunch.ini 配置生成工具
 - `vendor/gpui` 是本地 patched 版本，`Cargo.toml` 中通过 `[patch.crates-io]` 引用。
 - 发布构建使用静态 CRT，避免目标机器缺少 VCRuntime。
 - 配置中的程序路径支持绝对路径、System32 文件名和 PATH 查找。
+OCR 说明
+========
+钉图 OCR 按 LumaShot 原版框架实现：离线 ONNX OCR worker + ONNX Runtime + PP-OCR 检测/识别模型 + 字典，不依赖 Windows 自带 OCR 语言包。
+
+OCR 运行文件放在 claunch2.exe 同目录（发布 ZIP 已全部包含，缺少任一项时标题显示“OCR失败”并在日志给出缺失文件）：
+  lumashot_ocr_worker.exe
+  onnxruntime.dll
+  libwinpthread-1.dll
+  msvcp140.dll / msvcp140_1.dll / vcruntime140.dll / vcruntime140_1.dll
+  ocr/det.onnx / ocr/rec.onnx / ocr/dictionary.txt
+  ocr/LICENSE / ocr/LICENSE-PaddleOCR.txt / ocr/ThirdPartyNotices.txt / ocr/manifest.json
+
+钉图创建后默认自动识别文字（设置 → 截图 → “钉图后自动识别文字”，默认开启，可关闭）。
+识别完成后：按住左键拖动选择文字（支持多行、反向拖动）；选区首尾各有一个蓝色圆点句柄，可拖动它们精细调整开头/结尾；双击选词、三击选整行、Ctrl+A 全选、Ctrl+C 复制选中文字、Esc 清除选择。

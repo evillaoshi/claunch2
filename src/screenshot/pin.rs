@@ -24,12 +24,28 @@ const CLOSE_SIZE: f32 = 22.0;
 const TITLE_H: f32 = 30.0;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 4.0;
+/// Text selection handles (mirror LumaShot pin/selection_tools.cpp).
+const HANDLE_RADIUS: f32 = 5.5;
+const HANDLE_HIT_RADIUS: f32 = 10.0;
+const HANDLE_STEM: f32 = 16.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OcrHandle { Start, End }
+
+#[derive(Clone, Copy)]
+struct OcrHandleDrag {
+    /// Which endpoint of the selection moves (true = caret, false = anchor).
+    endpoint_is_caret: bool,
+    off_x: f32,
+    off_y: f32,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PinMenu {
     Lock,
     Copy,
     Save,
+    Ocr,
     Close,
 }
 
@@ -46,6 +62,147 @@ pub struct PinView {
     menu_pos: (f32, f32),
     badge_until: Option<std::time::Instant>,
     done: bool,
+    ocr: Option<OcrState>,
+    ocr_selecting: bool,
+    ocr_handle: Option<OcrHandleDrag>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OcrWord {
+    pub(crate) text: String,
+    pub(crate) rect: (f32, f32, f32, f32),
+    pub(crate) line: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+struct OcrState {
+    words: Vec<OcrWord>,
+    /// Caret positions (0..=words.len()) like LumaShot's ocr::Selection{anchor,caret}.
+    anchor: Option<usize>,
+    caret: Option<usize>,
+    recognizing: bool,
+    error: Option<String>,
+}
+
+impl OcrState {
+    fn ordered(&self) -> Option<(usize, usize)> {
+        let (Some(a), Some(b)) = (self.anchor, self.caret) else { return None; };
+        let n = self.words.len();
+        let a = a.min(n);
+        let b = b.min(n);
+        if a == b { None } else if a < b { Some((a, b)) } else { Some((b, a)) }
+    }
+
+    fn selected_text(&self) -> String {
+        let Some((lo, hi)) = self.ordered() else { return String::new(); };
+        let mut out = String::new();
+        let mut prev_line: Option<u32> = None;
+        for w in &self.words[lo..hi] {
+            if let Some(pl) = prev_line {
+                if pl != w.line { out.push_str("\r\n"); }
+            }
+            out.push_str(&w.text);
+            prev_line = Some(w.line);
+        }
+        out
+    }
+
+    /// Merge selected glyphs per line into one box per line (LumaShot SelectionBoxes).
+    fn selection_boxes(&self) -> Vec<(f32, f32, f32, f32)> {
+        let Some((lo, hi)) = self.ordered() else { return Vec::new(); };
+        let mut boxes: Vec<(f32, f32, f32, f32)> = Vec::new();
+        let mut cur_line: Option<u32> = None;
+        for w in &self.words[lo..hi] {
+            let r = w.rect;
+            if cur_line == Some(w.line) {
+                let b = boxes.last_mut().unwrap();
+                b.0 = b.0.min(r.0);
+                b.1 = b.1.min(r.1);
+                b.2 = b.2.max(r.2);
+                b.3 = b.3.max(r.3);
+            } else {
+                boxes.push(r);
+                cur_line = Some(w.line);
+            }
+        }
+        boxes
+    }
+
+    /// Start handle above the first selected line's left edge, end handle below the
+    /// last selected line's right edge (LumaShot TextHandles; coordinates in image px).
+    fn handles(&self) -> Option<((f32, f32), (f32, f32))> {
+        let boxes = self.selection_boxes();
+        let first = *boxes.first()?;
+        let last = *boxes.last()?;
+        Some(((first.0, first.1 - 5.0), (last.2, last.3 + 5.0)))
+    }
+
+    /// LumaShot ocr::Hit: returns a caret position (0..=words.len()).
+    /// nearest=false requires the point inside a glyph box; nearest=true picks the
+    /// closest glyph and places the caret before/after it by x vs glyph center.
+    fn caret_at(&self, x: f32, y: f32, nearest: bool, max_dist: Option<f32>) -> Option<usize> {
+        if self.words.is_empty() { return None; }
+        let mut best: Option<(usize, f32)> = None;
+        for (i, w) in self.words.iter().enumerate() {
+            let (l, t, r, b) = w.rect;
+            let inside = x >= l && x <= r && y >= t && y <= b;
+            let dx = (l - x).max(0.0).max(x - r);
+            let dy = (t - y).max(0.0).max(y - b);
+            let d = dx * dx + dy * dy * 4.0;
+            if inside || nearest {
+                if best.map_or(true, |(_, bd)| d < bd) { best = Some((i, d)); }
+                if inside && !nearest { break; }
+            }
+        }
+        let (i, d) = best?;
+        if let Some(max) = max_dist {
+            if d > max * max { return None; }
+        }
+        let w = &self.words[i];
+        Some(i + if x > (w.rect.0 + w.rect.2) * 0.5 { 1 } else { 0 })
+    }
+
+    fn word_index_at(&self, x: f32, y: f32) -> Option<usize> {
+        if self.words.is_empty() { return None; }
+        let mut best: Option<(usize, f32)> = None;
+        for (i, w) in self.words.iter().enumerate() {
+            let (l, t, r, b) = w.rect;
+            if x >= l && x <= r && y >= t && y <= b { return Some(i); }
+            let dx = (l - x).max(0.0).max(x - r);
+            let dy = (t - y).max(0.0).max(y - b);
+            let d = dx * dx + dy * dy * 4.0;
+            if best.map_or(true, |(_, bd)| d < bd) { best = Some((i, d)); }
+        }
+        best.filter(|(_, d)| *d <= 16.0 * 16.0).map(|(i, _)| i)
+    }
+
+    /// Select whole word for a double click / whole line for a triple click (mirrors LumaShot Word()).
+    fn word_range(&self, index: usize, entire_line: bool) -> (usize, usize) {
+        let Some(g) = self.words.get(index) else { return (0, 0); };
+        if entire_line {
+            let line = g.line;
+            let mut a = index;
+            while a > 0 && self.words[a - 1].line == line { a -= 1; }
+            let mut b = index + 1;
+            while b < self.words.len() && self.words[b].line == line { b += 1; }
+            return (a, b);
+        }
+        let cat = |s: &str| -> u8 {
+            match s.chars().next() {
+                Some(c) if c.is_ascii_alphanumeric() || c == '_' => 1,
+                Some(c) if ('\u{3400}'..='\u{9fff}').contains(&c) => 2,
+                _ => 0,
+            }
+        };
+        let c = cat(&g.text);
+        if c == 0 { return (index, index + 1); }
+        let line = g.line;
+        let mut a = index;
+        while a > 0 && self.words[a - 1].line == line && cat(&self.words[a - 1].text) == c { a -= 1; }
+        let mut b = index + 1;
+        while b < self.words.len() && self.words[b].line == line && cat(&self.words[b].text) == c { b += 1; }
+        (a, b)
+    }
 }
 
 impl PinView {
@@ -64,6 +221,9 @@ impl PinView {
             menu_pos: (0.0, 0.0),
             badge_until: None,
             done: false,
+            ocr: None,
+            ocr_selecting: false,
+            ocr_handle: None,
         }
     }
 
@@ -90,11 +250,49 @@ impl PinView {
         }
     }
 
+    fn start_ocr(&mut self, cx: &mut Context<Self>) {
+        if self.ocr.as_ref().is_some_and(|o| o.recognizing) { return; }
+        self.ocr = Some(OcrState { recognizing: true, ..Default::default() });
+        let bgra = self.bgra.clone();
+        let width = self.width as u32;
+        let height = self.height as u32;
+        let weak = cx.weak_entity();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |_, cx| {
+            let result = executor.spawn(async move { crate::screenshot::ocr::recognize(bgra, width, height) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                match result {
+                    Ok(words) => {
+                        crate::platform::log::write(&format!("pin: OCR recognized {} words", words.len()));
+                        this.ocr = Some(OcrState { words, recognizing: false, ..Default::default() })
+                    },
+                    Err(error) => {
+                        crate::platform::log::write(&format!("pin: OCR failed: {error}"));
+                        this.ocr = Some(OcrState { recognizing: false, error: Some(error), ..Default::default() })
+                    },
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn copy_selected_ocr(&self) {
+        if let Some(ocr) = &self.ocr {
+            let text = ocr.selected_text();
+            if !text.is_empty() {
+                let sel = ocr.ordered().map(|(a, b)| format!("{a}..{b}")).unwrap_or_default();
+                crate::platform::log::write(&format!("pin: OCR copy {} chars (sel {sel}): {text:?}", text.chars().count()));
+                let _ = crate::platform::clipboard::set_clipboard_text(&text);
+            }
+        }
+    }
+
     fn menu_items() -> &'static [(PinMenu, &'static str)] {
         &[
             (PinMenu::Lock, "锁定/解锁"),
             (PinMenu::Copy, "复制图片"),
             (PinMenu::Save, "保存图片..."),
+            (PinMenu::Ocr, "识别文字"),
             (PinMenu::Close, "关闭贴图"),
         ]
     }
@@ -114,6 +312,7 @@ impl PinView {
                 }
                 return true;
             }
+            PinMenu::Ocr => { self.start_ocr(cx); return true; }
             PinMenu::Save => {
                 let w = self.width as u32;
                 let h = self.height as u32;
@@ -137,6 +336,33 @@ impl Focusable for PinView {
     fn focus_handle(&self, _: &App) -> FocusHandle { self.focus_handle.clone() }
 }
 
+impl PinView {
+    fn ocr_handle_hit(&self, x: f32, y: f32) -> Option<OcrHandle> {
+        let ocr = self.ocr.as_ref()?;
+        let (start, end) = ocr.handles()?;
+        let sx = start.0 * self.zoom;
+        let sy = TITLE_H + start.1 * self.zoom;
+        let ex = end.0 * self.zoom;
+        let ey = TITLE_H + end.1 * self.zoom;
+        if (x - sx).hypot(y - sy) <= HANDLE_HIT_RADIUS { return Some(OcrHandle::Start); }
+        if (x - ex).hypot(y - ey) <= HANDLE_HIT_RADIUS { return Some(OcrHandle::End); }
+        None
+    }
+
+    fn log_ocr_selection(&self, tag: &str) {
+        let Some(ocr) = self.ocr.as_ref() else { return; };
+        if let Some((a, b)) = ocr.ordered() {
+            let (start, end) = ocr.handles().unwrap_or(((0.0, 0.0), (0.0, 0.0)));
+            crate::platform::log::write(&format!(
+                "pin: OCR {tag} sel {a}..{b} start=({:.1},{:.1}) end=({:.1},{:.1})",
+                start.0, start.1, end.0, end.1
+            ));
+        } else {
+            crate::platform::log::write(&format!("pin: OCR {tag} selection cleared"));
+        }
+    }
+}
+
 impl Render for PinView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let image = self.image.clone();
@@ -151,6 +377,13 @@ impl Render for PinView {
         let menu_open = self.menu_open;
         let menu_pos = self.menu_pos;
         let locked = self.locked;
+        let ocr = self.ocr.clone();
+        let ocr_title = ocr.as_ref().map(|state| {
+            if state.recognizing { "贴图 · 正在识别文字…" }
+            else if state.error.is_some() { "贴图 · OCR失败" }
+            else if !state.words.is_empty() { "贴图 · 已识别文字" }
+            else { "贴图" }
+        }).unwrap_or("贴图");
 
         div()
             .size_full()
@@ -182,8 +415,113 @@ impl Render for PinView {
                     this.close(window, cx);
                     return;
                 }
+                // 1) Selection handles (start/end) take priority over text.
+                if let Some(handle) = this.ocr_handle_hit(x, y) {
+                    let ix = x / this.zoom;
+                    let iy = (y - TITLE_H) / this.zoom;
+                    if let Some(ocr) = this.ocr.as_ref() {
+                        let a = ocr.anchor.unwrap_or(0);
+                        let b = ocr.caret.unwrap_or(0);
+                        // Start handle moves the smaller endpoint, end handle the larger one.
+                        let endpoint_is_caret = match handle {
+                            OcrHandle::Start => a > b,
+                            OcrHandle::End => a <= b,
+                        };
+                        let boxes = ocr.selection_boxes();
+                        let (bx, by) = if handle == OcrHandle::Start {
+                            let b = boxes.first().copied().unwrap_or((0.0, 0.0, 0.0, 0.0));
+                            (b.0, (b.1 + b.3) * 0.5)
+                        } else {
+                            let b = boxes.last().copied().unwrap_or((0.0, 0.0, 0.0, 0.0));
+                            (b.2, (b.1 + b.3) * 0.5)
+                        };
+                        this.ocr_handle = Some(OcrHandleDrag { endpoint_is_caret, off_x: bx - ix, off_y: by - iy });
+                        this.ocr_selecting = false;
+                        cx.notify();
+                        return;
+                    }
+                }
+                // 2) OCR text click/drag: caret-based selection; falls back to nearest
+                //    glyph so selecting the first/last word is easy.
+                let ix = x / this.zoom;
+                let iy = (y - TITLE_H) / this.zoom;
+                let ocr_down = this.ocr.as_ref().and_then(|ocr| {
+                    if ocr.recognizing || ocr.words.is_empty() { return None; }
+                    let caret = ocr.caret_at(ix, iy, false, None)
+                        .or_else(|| ocr.caret_at(ix, iy, true, Some(16.0)))?;
+                    Some((caret, ocr.word_index_at(ix, iy)))
+                });
+                if let Some((caret, word)) = ocr_down {
+                    if event.click_count >= 2 {
+                        this.ocr_selecting = false;
+                        if let (Some(word), Some(ocr)) = (word, this.ocr.as_mut()) {
+                            let (a, b) = ocr.word_range(word, event.click_count >= 3);
+                            ocr.anchor = Some(a);
+                            ocr.caret = Some(b);
+                        }
+                    } else {
+                        this.ocr_selecting = true;
+                        if let Some(ocr) = this.ocr.as_mut() {
+                            ocr.anchor = Some(caret);
+                            ocr.caret = Some(caret);
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
                 if !this.locked {
                     crate::platform::win::begin_window_drag(window);
+                }
+            }))
+            .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _window, cx| {
+                let Some(hd) = this.ocr_handle else {
+                    if !this.ocr_selecting { return; }
+                    let x = event.position.x / px(1.0);
+                    let y = event.position.y / px(1.0);
+                    let ix = x / this.zoom;
+                    let iy = (y - TITLE_H) / this.zoom;
+                    if let Some(caret) = this.ocr.as_ref().and_then(|o| o.caret_at(ix, iy, true, None)) {
+                        if let Some(ocr) = this.ocr.as_mut() { ocr.caret = Some(caret); }
+                        cx.notify();
+                    }
+                    return;
+                };
+                // Dragging a start/end handle: keep the grabbed offset so the boundary
+                // doesn't jump to the cursor's exact x/y (mirrors LumaShot handle offset).
+                let x = event.position.x / px(1.0);
+                let y = event.position.y / px(1.0);
+                let ix = x / this.zoom + hd.off_x;
+                let iy = (y - TITLE_H) / this.zoom + hd.off_y;
+                if let Some(caret) = this.ocr.as_ref().and_then(|o| o.caret_at(ix, iy, true, None)) {
+                    if let Some(ocr) = this.ocr.as_mut() {
+                        if hd.endpoint_is_caret { ocr.caret = Some(caret); } else { ocr.anchor = Some(caret); }
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _event: &gpui::MouseUpEvent, _window, cx| {
+                let had_handle = this.ocr_handle.take().is_some();
+                let was_selecting = this.ocr_selecting;
+                this.ocr_selecting = false;
+                if had_handle || was_selecting { this.log_ocr_selection(if had_handle { "handle" } else { "drag" }); }
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                if event.keystroke.modifiers.control && key == "c" { this.copy_selected_ocr(); cx.notify(); }
+                else if event.keystroke.modifiers.control && key == "a" {
+                    if let Some(ocr) = this.ocr.as_mut() {
+                        if !ocr.words.is_empty() { ocr.anchor = Some(0); ocr.caret = Some(ocr.words.len()); }
+                    }
+                    cx.notify();
+                } else if key == "escape" {
+                    let had = this.ocr.as_ref().is_some_and(|o| o.ordered().is_some());
+                    if had {
+                        if let Some(ocr) = this.ocr.as_mut() { ocr.anchor = None; ocr.caret = None; }
+                        cx.notify();
+                    } else {
+                        this.close(window, cx);
+                    }
                 }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
@@ -204,8 +542,8 @@ impl Render for PinView {
                 cx.notify();
             }))
             .child(canvas(
-                move |_bounds, _window, _cx| (image, img_w, img_h, zoom, close_x, close_y, show_badge, menu_open, menu_pos, locked),
-                move |_bounds, (image, img_w, img_h, zoom, close_x, close_y, show_badge, menu_open, menu_pos, locked), window, cx| {
+                move |_bounds, _window, _cx| (image, img_w, img_h, zoom, close_x, close_y, show_badge, menu_open, menu_pos, locked, ocr),
+                move |_bounds, (image, img_w, img_h, zoom, close_x, close_y, show_badge, menu_open, menu_pos, locked, ocr), window, cx| {
                     // Fixed caption bar (Windows-like): does NOT scale with zoom.
                     // The close button and title live here so zooming never loses
                     // them. The old scaled shadow/border frame is removed.
@@ -214,13 +552,44 @@ impl Render for PinView {
                     // thin bottom separator
                     window.paint_quad(fill(Bounds { origin: point(px(0.), px(TITLE_H - 1.0)), size: size(px(img_w), px(1.0)) }, rgba(0x565656FF)));
                     // Title text
-                    let title = if locked { "贴图 (已锁定)" } else { "贴图" };
+                    let title = if locked { "贴图 (已锁定)" } else { ocr_title };
                     let run = gpui::TextRun { len: title.len(), font: gpui::font(".SystemUIFont"), color: gpui::rgba(0xE6E6E6FF).into(), background_color: None, underline: None, strikethrough: None };
                     let shaped = window.text_system().shape_line(gpui::SharedString::from(title), px(12.0), &[run], None);
                     let _ = shaped.paint(point(px(10.0), px((TITLE_H - 14.0) * 0.5)), px(16.0), window, cx);
                     // Image below the caption bar.
                     let bounds = Bounds { origin: point(px(0.), px(TITLE_H)), size: size(px(img_w), px(img_h)) };
                     let _ = window.paint_image(bounds, gpui::Corners::default(), image, 0, false);
+                    if let Some(ocr) = &ocr {
+                        // Per-line merged selection boxes (LumaShot SelectionBoxes).
+                        for b in ocr.selection_boxes() {
+                            window.paint_quad(fill(Bounds {
+                                origin: point(px(b.0 * zoom), px(TITLE_H + b.1 * zoom)),
+                                size: size(px((b.2 - b.0) * zoom), px((b.3 - b.1) * zoom)),
+                            }, rgba(0x3388FF52)));
+                        }
+                        // Start/end selection handles (LumaShot DrawTextHandles):
+                        // blue dots with a stem, start above the first line, end below the last.
+                        if let Some((start, end)) = ocr.handles() {
+                            let sx = start.0 * zoom;
+                            let sy = TITLE_H + start.1 * zoom;
+                            let ex = end.0 * zoom;
+                            let ey = TITLE_H + end.1 * zoom;
+                            for (hx, hy, up) in [(sx, sy, false), (ex, ey, true)] {
+                                let sw = 1.7;
+                                let top = if up { hy - HANDLE_STEM } else { hy };
+                                window.paint_quad(fill(Bounds {
+                                    origin: point(px(hx - sw * 0.5), px(top)),
+                                    size: size(px(sw), px(HANDLE_STEM)),
+                                }, rgba(0x087CFFFF)));
+                                let mut q = fill(Bounds {
+                                    origin: point(px(hx - HANDLE_RADIUS), px(hy - HANDLE_RADIUS)),
+                                    size: size(px(HANDLE_RADIUS * 2.0), px(HANDLE_RADIUS * 2.0)),
+                                }, rgba(0x087CFFFF));
+                                q.corner_radii = gpui::Corners::from(px(HANDLE_RADIUS));
+                                window.paint_quad(q);
+                            }
+                        }
+                    }
                     // Close button (fixed in caption bar).
                     let cb = Bounds { origin: point(px(close_x), px(close_y)), size: size(px(CLOSE_SIZE), px(CLOSE_SIZE)) };
                     window.paint_quad(fill(cb, rgba(0x3C3C3CFF)));
@@ -261,7 +630,7 @@ impl Render for PinView {
 }
 
 /// Open a pinned-screenshot window at the given virtual-desktop position.
-pub fn start(bgra: Vec<u8>, width: u32, height: u32, at_x: f32, at_y: f32, cx: &mut App) {
+pub fn start(bgra: Vec<u8>, width: u32, height: u32, at_x: f32, at_y: f32, auto_ocr: bool, cx: &mut App) {
     let bounds = Bounds {
         origin: point(px(at_x), px(at_y)),
         size: size(px(width as f32), px(height as f32 + TITLE_H)),
@@ -276,6 +645,9 @@ pub fn start(bgra: Vec<u8>, width: u32, height: u32, at_x: f32, at_y: f32, cx: &
     };
     let result = cx.open_window(options, move |window, cx| {
         let view = cx.new(|cx| PinView::new(bgra, width, height, cx));
+        if auto_ocr {
+            view.update(cx, |pin, cx| pin.start_ocr(cx));
+        }
         if let Some(hwnd) = crate::platform::win::hwnd(window) {
             unsafe {
                 let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0,
