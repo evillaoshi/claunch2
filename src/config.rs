@@ -57,6 +57,21 @@ pub struct AppConfig {
     /// Built-in appearance theme id, e.g. `winc-paper` or `winc-night`.
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Capture screenshot with the mouse cursor when available.
+    #[serde(default)]
+    pub screenshot_include_cursor: bool,
+    /// Also place a temporary image file on the clipboard (paste as file).
+    #[serde(default = "default_true")]
+    pub screenshot_paste_as_file: bool,
+    /// Temporary clipboard file format: 0 PNG, 1 JPEG, 2 BMP.
+    #[serde(default)]
+    pub screenshot_file_format: u32,
+    /// Global screenshot hotkey, e.g. "Ctrl+F1", "Ctrl+E", "Ctrl+Alt+S".
+    #[serde(default = "default_screenshot_hotkey")]
+    pub screenshot_hotkey: String,
+    /// Whether the global screenshot hotkey is active.
+    #[serde(default = "default_true")]
+    pub screenshot_hotkey_enabled: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -101,7 +116,8 @@ impl ItemConfig {
     }
 }
 
-fn default_version() -> u32 { 7 }
+fn default_version() -> u32 { 9 }
+fn default_screenshot_hotkey() -> String { "Ctrl+F1".to_string() }
 fn default_caption() -> String { "claunch2".to_string() }
 fn default_true() -> bool { true }
 fn default_hide_delay() -> u64 { 300 }
@@ -112,6 +128,11 @@ fn default_theme() -> String { crate::theme::DEFAULT_ID.to_string() }
 fn default_icon_size() -> u32 { 32 }
 fn default_label_size() -> u32 { 12 }
 fn default_rows() -> usize { 2 }
+pub fn screenshot_include_cursor() -> bool { load_or_create().screenshot_include_cursor }
+pub fn screenshot_paste_as_file() -> bool { load_or_create().screenshot_paste_as_file }
+pub fn screenshot_file_format() -> u32 { load_or_create().screenshot_file_format }
+pub fn screenshot_hotkey() -> String { load_or_create().screenshot_hotkey.clone() }
+pub fn screenshot_hotkey_enabled() -> bool { load_or_create().screenshot_hotkey_enabled }
 fn default_cols() -> usize { 12 }
 
 /// Portable config location: the directory containing the executable, not
@@ -229,6 +250,33 @@ pub fn load_or_create() -> AppConfig {
                     let _ = save(&config);
                     crate::platform::log::write("migrated config to version 7 (clipboard display count)");
                 }
+                if config.version < 8 {
+                    config.version = 8;
+                    if config.screenshot_file_format > 2 { config.screenshot_file_format = 0; }
+                    let _ = save(&config);
+                    crate::platform::log::write("migrated config to version 8 (screenshot options)");
+                }
+                if config.version < 9 {
+                    config.version = 9;
+                    if config.screenshot_hotkey.trim().is_empty() {
+                        config.screenshot_hotkey = default_screenshot_hotkey();
+                    }
+                    let _ = save(&config);
+                    crate::platform::log::write("migrated config to version 9 (screenshot hotkey)");
+                }
+                if config.version < 10 {
+                    config.version = 10;
+                    // LumaShot-compatible default: do not bake the pointer into screenshots.
+                    // Users may opt in explicitly via settings.
+                    config.screenshot_include_cursor = false;
+                    let _ = save(&config);
+                    crate::platform::log::write("migrated config to version 10 (screenshot cursor excluded by default)");
+                }
+                if config.version < 11 {
+                    config.version = 11;
+                    let _ = save(&config);
+                    crate::platform::log::write("migrated config to version 11 (screenshot hotkey toggle)");
+                }
                 if config.theme.trim().is_empty() || !crate::theme::exists(&config.theme) {
                     config.theme = default_theme();
                 }
@@ -312,7 +360,7 @@ pub fn default_config() -> AppConfig {
     // Mirrors the supplied CLaunch.ini: three pages, with the original five
     // button registrations on Page 1. Empty pages keep their slots.
     AppConfig {
-        version: 6,
+        version: 11,
         rows: 2,
         cols: 12,
         caption: default_caption(),
@@ -330,6 +378,11 @@ pub fn default_config() -> AppConfig {
         label_size: 12,
         show_labels: true,
         theme: default_theme(),
+        screenshot_include_cursor: false,
+        screenshot_paste_as_file: true,
+        screenshot_file_format: 0,
+        screenshot_hotkey: default_screenshot_hotkey(),
+        screenshot_hotkey_enabled: true,
         pages: vec![
             PageConfig {
                 name: "Page 1".to_string(),

@@ -4,6 +4,7 @@ mod claunch_ini;
 mod config;
 mod model;
 mod platform;
+mod screenshot;
 mod theme;
 mod ui;
 
@@ -17,7 +18,7 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         platform::log::write(&format!("PANIC: {info}"));
     }));
-    platform::log::write("=== claunch2 0.18.22 starting ===");
+    platform::log::write("=== claunch2 0.19.40 starting ===");
     platform::win::set_app_user_model_id("claunch2");
 
     let Some(instance) = platform::single_instance::attach_or_signal() else {
@@ -26,6 +27,7 @@ fn main() {
     };
 
     let open_settings_on_start = std::env::args().any(|arg| arg == "--settings");
+    let capture_on_start = std::env::args().any(|arg| arg == "--capture");
     let boot_config = config::load_or_create();
     platform::clipboard::configure(
         boot_config.clipboard_enabled,
@@ -34,6 +36,9 @@ fn main() {
     );
     let (clip_tx, clip_rx) = async_channel::unbounded::<platform::clipboard::ClipboardEvent>();
     platform::clipboard::spawn(clip_tx);
+
+    let (hotkey_tx, hotkey_rx) = async_channel::unbounded::<platform::hotkey::HotkeyEvent>();
+    platform::hotkey::start(hotkey_tx);
 
     let (show_tx, show_rx) = async_channel::unbounded::<platform::monitor::MonitorEvent>();
     platform::single_instance::spawn_wait_thread(instance.show_event, show_tx.clone());
@@ -99,6 +104,10 @@ fn main() {
             let mut settings_handle: Option<gpui::WindowHandle<ui::settings::SettingsView>> = None;
             while let Ok(event) = show_rx.recv().await {
                 match event {
+                    platform::monitor::MonitorEvent::Screenshot => {
+                        platform::log::write("activation event: Screenshot");
+                        cx.update(|cx| screenshot::session::start(cx)).ok();
+                    }
                     platform::monitor::MonitorEvent::Show => {
                         platform::log::write("activation event: Show");
                         let _ = handle.update(cx, |view, window, cx| {
@@ -465,5 +474,35 @@ fn main() {
         })
         .detach();
 
+        cx.spawn(async move |cx| {
+            // Give the hotkey window thread a moment to create its HWND.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let binding = platform::hotkey::binding_from_config();
+            let enabled = config::screenshot_hotkey_enabled();
+            platform::log::write(&format!("hotkey: screenshot binding = {} enabled={}", platform::hotkey::format_binding(&binding), enabled));
+            if enabled {
+                if !platform::hotkey::apply(&[Some(binding), None, None, None]) {
+                    platform::log::write("hotkey: failed to register screenshot shortcut");
+                }
+            } else {
+                platform::hotkey::apply(&[None, None, None, None]);
+                platform::log::write("hotkey: screenshot hotkey disabled by settings");
+            }
+            if capture_on_start {
+                platform::log::write("--capture: starting screenshot on launch");
+                cx.update(|cx| screenshot::session::start(cx)).ok();
+            }
+            while let Ok(event) = hotkey_rx.recv().await {
+                match event {
+                    platform::hotkey::HotkeyEvent::Screenshot => {
+                        if !config::screenshot_hotkey_enabled() { continue; }
+                        platform::log::write("hotkey: screenshot triggered");
+                        cx.update(|cx| screenshot::session::start(cx)).ok();
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .detach();
     });
 }

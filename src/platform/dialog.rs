@@ -8,8 +8,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MESSAGEBOX_RESULT,
 };
 use windows::Win32::UI::Controls::Dialogs::{
-    GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
-    OPENFILENAMEW,
+    GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+    OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -170,4 +170,30 @@ pub fn confirm_delete_group(window: &Window, name: &str, item_count: usize) -> b
         )
     };
     result == MESSAGEBOX_RESULT(IDYES.0)
+}
+
+/// Opens the standard Windows "Save As" dialog for a PNG screenshot.
+/// Returns None when cancelled.
+pub fn save_png(default_name: &str) -> Option<PathBuf> {
+    let mut file_buf = [0u16; 32768];
+    for (slot, unit) in file_buf.iter_mut().zip(default_name.encode_utf16()) {
+        *slot = unit;
+    }
+    let filter: Vec<u16> = "PNG 图片 (*.png)\0*.png\0\0".encode_utf16().collect();
+    let defext: Vec<u16> = "png\0".encode_utf16().collect();
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: Default::default(),
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+        nMaxFile: file_buf.len() as u32,
+        lpstrDefExt: PCWSTR(defext.as_ptr()),
+        Flags: OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    if !unsafe { GetSaveFileNameW(&mut dialog) }.as_bool() {
+        return None;
+    }
+    let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+    Some(PathBuf::from(String::from_utf16_lossy(&file_buf[..end])))
 }

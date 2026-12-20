@@ -29,6 +29,7 @@ const CMD_RELOAD: usize = 3;
 const CMD_OPEN_CONFIG: usize = 4;
 const CMD_QUIT: usize = 5;
 const CMD_PIN: usize = 6;
+const CMD_SCREENSHOT: usize = 7;
 
 static TRAY_SENDER: OnceLock<async_channel::Sender<MonitorEvent>> = OnceLock::new();
 static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -219,6 +220,7 @@ unsafe fn show_menu(hwnd: HWND) {
     } else {
         MF_STRING
     };
+    let _ = AppendMenuW(menu, MF_STRING, CMD_SCREENSHOT, w!("截图"));
     let _ = AppendMenuW(menu, MF_STRING, CMD_SHOW, w!("显示面板"));
     let _ = AppendMenuW(menu, pin_flags, CMD_PIN, w!("固定面板（不自动隐藏）"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, w!(""));
@@ -251,6 +253,7 @@ unsafe fn show_menu(hwnd: HWND) {
 
 fn handle_command(command: usize) {
     match command {
+        CMD_SCREENSHOT => send(MonitorEvent::Screenshot),
         CMD_SHOW => send(MonitorEvent::Show),
         CMD_SETTINGS => send(MonitorEvent::OpenSettings { item: None }),
         CMD_RELOAD => send(MonitorEvent::ReloadConfig),

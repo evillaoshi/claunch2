@@ -45,15 +45,17 @@ enum SettingsTab {
     Design2,
     Pages,
     Clipboard,
+    Screenshot,
     Other,
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 17] = [
+    const ALL: [SettingsTab; 18] = [
         SettingsTab::Display,
         SettingsTab::Appearance,
         SettingsTab::Pages,
         SettingsTab::Clipboard,
+        SettingsTab::Screenshot,
         SettingsTab::Clicks,
         SettingsTab::Edges,
         SettingsTab::Circles,
@@ -87,6 +89,7 @@ impl SettingsTab {
             SettingsTab::Design2 => "设计 2",
             SettingsTab::Pages => "分组和程序",
             SettingsTab::Clipboard => "剪贴板",
+            SettingsTab::Screenshot => "截图",
             SettingsTab::Other => "其他",
         }
     }
@@ -102,6 +105,7 @@ impl SettingsTab {
             SettingsTab::Events => "启动、退出、睡眠和恢复时自动启动指定程序。",
             SettingsTab::Disabling => "全屏程序、受限模式下禁用点击/热键等功能。",
             SettingsTab::Appearance => "参考 Winc 的内置配色主题，为面板选择浅色或深色外观。",
+            SettingsTab::Screenshot => "截图编辑器：全局快捷键（默认 Ctrl+F1，可自定义）、框选与标注、复制/保存行为。",
             SettingsTab::Plugins => "加载 CLaunch 兼容插件（需要稳定的插件 ABI）。",
             _ => "",
         }
@@ -310,6 +314,9 @@ pub struct SettingsView {
     numeric_combo_bounds: Rc<RefCell<Vec<(StepperField, Bounds<Pixels>)>>>,
     open_numeric_combo: Option<StepperField>,
     caption_input: Entity<TextInput>,
+    hotkey_input: Entity<TextInput>,
+    /// Whether we are capturing a new screenshot hotkey from key presses.
+    capturing_hotkey: bool,
     focus_handle: FocusHandle,
     sender: async_channel::Sender<MonitorEvent>,
     status: SharedString,
@@ -361,6 +368,8 @@ impl SettingsView {
             })
             .collect();
         let caption_input = cx.new(|cx| TextInput::new("claunch2", caption, cx));
+        let hotkey_text = config.screenshot_hotkey.clone();
+        let hotkey_input = cx.new(|cx| TextInput::new("Ctrl+F1", hotkey_text, cx));
 
         let mut view = Self {
             config,
@@ -378,6 +387,8 @@ impl SettingsView {
             numeric_combo_bounds: Rc::new(RefCell::new(Vec::new())),
             open_numeric_combo: None,
             caption_input,
+            hotkey_input,
+            capturing_hotkey: false,
             focus_handle: cx.focus_handle(),
             sender,
             status: "就绪".into(),
@@ -922,6 +933,10 @@ impl SettingsView {
                 caption
             }
         };
+        // Hotkey is set via the "remap" capture control; just validate it.
+        if crate::platform::hotkey::parse_binding(&self.config.screenshot_hotkey).is_none() {
+            self.config.screenshot_hotkey = crate::platform::hotkey::format_binding(&crate::platform::hotkey::default_binding());
+        }
         let old_rows = self.config.rows;
         let old_cols = self.config.cols;
         self.apply_numeric_inputs(cx);
@@ -975,6 +990,20 @@ impl SettingsView {
         if let Err(err) = config::save(&self.config) {
             self.set_status(format!("保存失败：{err}"), true, cx);
             return;
+        }
+        // Apply the new global screenshot hotkey immediately, or unregister it
+        // when the toggle is off.
+        if self.config.screenshot_hotkey_enabled {
+            if let Some(binding) = crate::platform::hotkey::parse_binding(&self.config.screenshot_hotkey) {
+                if !crate::platform::hotkey::apply(&[Some(binding), None, None, None]) {
+                    self.set_status("截图快捷键已保存，但注册失败（可能被其它程序占用）", true, cx);
+                } else {
+                    crate::platform::log::write(&format!("hotkey: applied {}", crate::platform::hotkey::format_binding(&binding)));
+                }
+            }
+        } else {
+            crate::platform::hotkey::apply(&[None, None, None, None]);
+            crate::platform::log::write("hotkey: screenshot hotkey disabled by settings");
         }
         platform::log::write(&format!(
             "settings saved: {} pages, {}x{}, theme={}, edge_click={}, auto_hide={}, pinned={}, clipboard={}, clipboard_persist={}, clipboard_limit={}, clipboard_display={}, clipboard_font={}, hide_delay={}ms, topmost={}",
@@ -1582,6 +1611,49 @@ fn check_row(
         )
 }
 
+fn switch_row(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    checked: bool,
+) -> Stateful<Div> {
+    let text: SharedString = text.into();
+    div()
+        .id(id)
+        .h(px(32.))
+        .px(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(HOVER)))
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(12.))
+                .text_color(rgb(TEXT))
+                .child(text),
+        )
+        .child(
+            div()
+                .w(px(40.))
+                .h(px(22.))
+                .rounded(px(11.))
+                .bg(rgb(if checked { ACCENT } else { 0x9AA0A6 }))
+                .flex()
+                .items_center()
+                .when(checked, |d| d.justify_end())
+                .when(!checked, |d| d.justify_start())
+                .child(
+                    div()
+                        .size(px(18.))
+                        .rounded(px(9.))
+                        .bg(rgb(0xFFFFFF))
+                        .m(px(2.)),
+                ),
+        )
+}
+
 impl Focusable for SettingsView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -1606,6 +1678,7 @@ impl Render for SettingsView {
         let content = match self.tab {
             SettingsTab::Pages => self.render_pages(cx),
             SettingsTab::Clipboard => self.render_clipboard(cx),
+            SettingsTab::Screenshot => self.render_screenshot(cx),
             SettingsTab::Clicks => self.render_clicks(cx),
             SettingsTab::Edges => self.render_edges(cx),
             SettingsTab::Display => self.render_display(cx),
@@ -1639,7 +1712,41 @@ impl Render for SettingsView {
                     }
                 }),
             )
-            .on_key_down(cx.listener(|_this, event: &KeyDownEvent, window, _cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.capturing_hotkey {
+                    let key = event.keystroke.key.as_str();
+                    // Ignore bare modifiers while waiting for the actual key.
+                    if matches!(key, "control" | "alt" | "shift" | "meta" | "win") {
+                        return;
+                    }
+                    let m = &event.keystroke.modifiers;
+                    let mut parts = Vec::new();
+                    if m.control { parts.push("Ctrl"); }
+                    if m.alt { parts.push("Alt"); }
+                    if m.shift { parts.push("Shift"); }
+                    if m.platform { parts.push("Win"); }
+                    // Canonicalise the key name (F1, A, digits, etc.).
+                    let key_name = if key.starts_with('f') && key.len() > 1 {
+                        key.to_ascii_uppercase()
+                    } else if key.len() == 1 {
+                        key.to_ascii_uppercase()
+                    } else {
+                        key.to_string()
+                    };
+                    parts.push(&key_name);
+                    let binding_text = parts.join("+");
+                    if crate::platform::hotkey::parse_binding(&binding_text).is_some() {
+                        this.config.screenshot_hotkey = binding_text.clone();
+                        this.capturing_hotkey = false;
+                        if let Some(binding) = crate::platform::hotkey::parse_binding(&binding_text) {
+                            crate::platform::hotkey::apply(&[Some(binding), None, None, None]);
+                            crate::platform::log::write(&format!("hotkey: remapped to {}", crate::platform::hotkey::format_binding(&binding)));
+                        }
+                        this.set_status(format!("截图快捷键已设为 {}", binding_text), false, cx);
+                        cx.notify();
+                    }
+                    return;
+                }
                 if event.keystroke.key == "escape" {
                     window.remove_window();
                 }
@@ -1677,7 +1784,7 @@ impl Render for SettingsView {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(MUTED))
-                            .child("v0.18.22"),
+                            .child("v0.19.40"),
                     ),
             )
             .child(
@@ -1918,6 +2025,58 @@ impl SettingsView {
                         this.set_status("剪贴板历史已清空", false, cx);
                     })),
             )
+    }
+
+    fn render_screenshot(&self, cx: &mut Context<Self>) -> Div {
+        card()
+            .gap(px(3.))
+            .child(switch_row(
+                "screenshot-hotkey-enabled",
+                "启用截图快捷键",
+                self.config.screenshot_hotkey_enabled,
+            ).on_click(cx.listener(|this, _event, _window, cx| {
+                this.config.screenshot_hotkey_enabled = !this.config.screenshot_hotkey_enabled;
+                this.mark_dirty(cx);
+            })))
+            .child(div().h(px(3.)))
+            .child(section_title("截图"))
+            .child(hint(
+                "全局快捷键启动截图，也可从托盘菜单「截图」启动。框选后 Enter/Ctrl+C 复制，Ctrl+S 保存，Esc 取消；工具快捷键 V/R/O/A/P/H/N/M。",
+            ))
+            .child(div().h(px(3.)))
+            .child(section_title("截图快捷键"))
+            .child(hint(format!(
+                "当前截图快捷键：{}",
+                self.config.screenshot_hotkey
+            )))
+            .child(
+                pill("screenshot-remap",
+                     if self.capturing_hotkey { "请按下快捷键…" } else { "点击重新映射快捷键" },
+                     self.capturing_hotkey)
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.capturing_hotkey = true;
+                        this.set_status("请按下新的截图快捷键（Ctrl/Alt/Shift/Win + 键）", false, cx);
+                        cx.notify();
+                    })),
+            )
+            .child(hint(
+                "点击上方按钮后直接按下组合键即可重新映射，例如 Ctrl+F1、Ctrl+E。原版默认 Ctrl+F1。",
+            ))
+            .child(div().h(px(3.)))
+            .child(check_row(
+                "screenshot-paste-as-file",
+                "复制时同时提供临时图片文件",
+                self.config.screenshot_paste_as_file,
+            ).on_click(cx.listener(|this, _event, _window, cx| {
+                this.config.screenshot_paste_as_file = !this.config.screenshot_paste_as_file;
+                this.mark_dirty(cx);
+            })))
+            .child(div().h(px(3.)))
+            .child(section_title("临时文件格式"))
+            .child(hint(format!(
+                "当前：{}. 0=PNG，1=JPEG，2=BMP。设置后保存生效。",
+                self.config.screenshot_file_format
+            )))
     }
 
     fn render_clicks(&self, cx: &mut Context<Self>) -> Div {
@@ -2823,7 +2982,7 @@ impl SettingsView {
             )
             .child(div().h(px(3.)))
             .child(section_title("关于"))
-            .child(info_row("程序", "claunch2 v0.18.22"))
+            .child(info_row("程序", "claunch2 v0.19.40"))
             .child(info_row("参考", "CLaunch 4.2.6.0 (Pyonkichi)"))
             .child(info_row("UI", "Rust + GPUI / DirectComposition"))
             .child(info_row("日志", log_path))

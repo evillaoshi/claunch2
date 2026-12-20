@@ -11,6 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 
 /// Events produced by the global edge monitor.
 pub enum MonitorEvent {
+    Screenshot,
     Show,
     Hide,
     ReloadConfig,

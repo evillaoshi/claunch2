@@ -1,5 +1,6 @@
 pub mod clipboard;
 pub mod dialog;
+pub mod hotkey;
 pub mod icons;
 pub mod log;
 pub mod menu;
