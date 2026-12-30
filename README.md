@@ -142,3 +142,12 @@ OCR 运行文件放在 claunch2.exe 同目录（发布 ZIP 已全部包含，缺
 - 内部写入抑制：截图复制、从历史复制/粘贴不会再次进入剪贴板历史。
 - 剪贴板写入使用线程本地消息窗口 + 退避重试，避免 OpenClipboard(NULL) 间歇失败；粘贴使用 SendInput 分阶段 Ctrl+V、清理残留修饰键、保护瞬态弹窗/资源管理器输入框焦点，管理员窗口会提示已复制请手动 Ctrl+V。
 - 数据库：SQLite 共享连接 + WAL + busy_timeout，自动迁移旧表与旧去重摘要（SHA-256）；数量上限裁剪时保护置顶条目；关闭“退出后保留历史”时仅用内存数据库并删除旧磁盘文件。
+
+
+## 构建工具链说明
+
+当前发布构建是 **MSVC ABI**：`x86_64-pc-windows-msvc` + `cargo xwin`（下载官方 MSVC CRT/SDK，使用 clang/lld-link）+ `RUSTFLAGS=-C target-feature=+crt-static`。不是 MinGW 构建，产物也不依赖 `VCRUNTIME140.dll` / `MSVCP140.dll`。详见 `docs/build.md`。
+
+## 窗口外观
+
+设置/属性框使用 Win11 Mica Alt，飞窗/剪贴板使用 Acrylic Transient，随 Windows 浅色/深色/高对比度自动切换；高对比度下自动回退纯色背景与高对比描边。DWM 圆角、边框、标题栏颜色由 `platform::win::apply_window_chrome` 统一设置。

@@ -285,7 +285,13 @@ pub trait PlatformDisplay: Send + Sync + Debug {
     fn uuid(&self) -> Result<Uuid>;
 
     /// Get the bounds for this display
+    /// Get the bounds for this display
     fn bounds(&self) -> Bounds<Pixels>;
+
+    /// Logical-to-physical scale factor for this display (1.0 when unknown).
+    fn scale_factor(&self) -> f32 {
+        1.0
+    }
 
     /// Get the default bounds for this display to place a window
     fn default_bounds(&self) -> Bounds<Pixels> {

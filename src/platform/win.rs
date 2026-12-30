@@ -17,7 +17,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM, POINT, RECT, S_FALSE, S_OK,
+    CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HANDLE, HWND, LPARAM, POINT, RECT, S_FALSE, S_OK,
     WPARAM,
 };
 use windows::Win32::Security::{
@@ -29,8 +29,8 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromPoint,
+    ClientToScreen, GetMonitorInfoW, HMONITOR, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
@@ -46,7 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
     GUITHREADINFO, GWL_EXSTYLE, GW_OWNER, HTCAPTION, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
     IsIconic, IsWindow, IsWindowVisible, PostMessageW, SetWindowLongPtrW, SetForegroundWindow,
-    SetWindowPos, ShowWindow, SW_HIDE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SetPropW, SetWindowPos, ShowWindow, SW_HIDE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WM_NCLBUTTONDOWN, WM_PAINT,
     WS_EX_NOACTIVATE,
 };
@@ -776,6 +776,64 @@ unsafe fn uia_focused_rect() -> Option<TargetRect> {
     result
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct MonitorGeometry {
+    pub rect: RECT,
+    pub work: RECT,
+    pub scale: f32,
+}
+
+unsafe fn monitor_geometry(monitor: HMONITOR) -> Option<MonitorGeometry> {
+    unsafe {
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        let mut dpi_x = 0u32;
+        let mut dpi_y = 0u32;
+        let scale = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+            && dpi_x > 0
+        {
+            dpi_x as f32 / 96.0
+        } else {
+            1.0
+        };
+        Some(MonitorGeometry {
+            rect: info.rcMonitor,
+            work: info.rcWork,
+            scale,
+        })
+    }
+}
+
+pub fn monitor_geometry_for_point(x: i32, y: i32) -> Option<MonitorGeometry> {
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        monitor_geometry(monitor)
+    }
+}
+
+pub fn monitor_geometry_for_window(hwnd: HWND) -> Option<MonitorGeometry> {
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        monitor_geometry(monitor)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ClipboardPlacement {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,
+    pub anchor_x: i32,
+    pub anchor_y: i32,
+}
+
 /// Computes a logical-pixel window position for the clipboard history panel.
 /// The panel prefers to sit just below the paste target. When that would not
 /// fit on the target monitor's work area, it is placed just above instead.
@@ -786,7 +844,7 @@ pub fn clipboard_bounds_for_target_checked(
     target: TargetRect,
     logical_width: f32,
     logical_height: f32,
-) -> Option<(f32, f32, f32, f32)> {
+) -> Option<ClipboardPlacement> {
     if focus_rect_is_reliable(target) {
         return Some(clipboard_bounds_for_target(target, logical_width, logical_height));
     }
@@ -803,7 +861,7 @@ pub fn clipboard_bounds_for_target_checked(
 pub fn clipboard_fallback_bounds(
     logical_width: f32,
     logical_height: f32,
-) -> Option<(f32, f32, f32, f32)> {
+) -> Option<ClipboardPlacement> {
     unsafe {
         let foreground = GetForegroundWindow();
         let mut fg_rect = RECT::default();
@@ -844,7 +902,7 @@ pub fn clipboard_bounds_for_target(
     target: TargetRect,
     logical_width: f32,
     logical_height: f32,
-) -> (f32, f32, f32, f32) {
+) -> ClipboardPlacement {
     unsafe {
         // Use the upper-left corner rather than the centre: an input control can
         // straddle two monitors, and its anchored edge must decide the display.
@@ -852,26 +910,13 @@ pub fn clipboard_bounds_for_target(
             x: target.left,
             y: target.top,
         };
-        let monitor = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
-        let mut monitor_info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let mut dpi_x = 0u32;
-        let mut dpi_y = 0u32;
-        let (scale, work) = if GetMonitorInfoW(monitor, &mut monitor_info).as_bool()
-            && GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
-            && dpi_x > 0
-        {
-            (dpi_x as f32 / 96.0, monitor_info.rcWork)
-        } else {
-            (1.0, RECT {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1080,
-            })
-        };
+        let geometry = monitor_geometry_for_point(anchor.x, anchor.y).unwrap_or(MonitorGeometry {
+            rect: RECT { left: 0, top: 0, right: 1920, bottom: 1080 },
+            work: RECT { left: 0, top: 0, right: 1920, bottom: 1080 },
+            scale: 1.0,
+        });
+        let scale = geometry.scale.max(0.25);
+        let work = geometry.work;
 
         let work_left = work.left as f32 / scale;
         let work_top = work.top as f32 / scale;
@@ -895,8 +940,7 @@ pub fn clipboard_bounds_for_target(
             x = work_left + margin;
         }
         // Keep exactly 32 logical pixels clear of the input control. Native
-        // frame offsets are now compensated separately when positioning the
-        // window, so no extra frame allowance is needed here.
+        // frame offsets are compensated separately when positioning the window.
         const TARGET_GAP: f32 = 32.0;
         let gap = TARGET_GAP;
         let below_y = bottom + gap;
@@ -925,10 +969,17 @@ pub fn clipboard_bounds_for_target(
             height
         ));
 
-        (x, y, width, height)
+        ClipboardPlacement {
+            x,
+            y,
+            width,
+            height,
+            scale,
+            anchor_x: anchor.x,
+            anchor_y: anchor.y,
+        }
     }
 }
-
 pub fn set_app_user_model_id(id: &str) {
     let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
@@ -953,34 +1004,26 @@ pub fn hwnd(window: &gpui::Window) -> Option<HWND> {
 /// Finds a GPUI display whose bounds contain the physical point. When the
 /// clipboard window is created on a secondary monitor, this makes DPI and
 /// coordinate conversion match that monitor from the first frame.
-pub fn display_for_point(
+pub fn display_for_physical_point(
     displays: &[std::rc::Rc<dyn gpui::PlatformDisplay>],
     x: f32,
     y: f32,
 ) -> Option<gpui::DisplayId> {
-    let point = gpui::point(gpui::px(x), gpui::px(y));
     let mut fallback = None;
     let mut nearest = None;
     let mut nearest_distance = f32::INFINITY;
     for display in displays {
         let bounds = display.bounds();
-        if bounds.contains(&point) {
+        let scale = display.scale_factor().max(0.25);
+        let left = f32::from(bounds.origin.x) * scale;
+        let top = f32::from(bounds.origin.y) * scale;
+        let right = f32::from(bounds.origin.x + bounds.size.width) * scale;
+        let bottom = f32::from(bounds.origin.y + bounds.size.height) * scale;
+        if x >= left && x <= right && y >= top && y <= bottom {
             return Some(display.id());
         }
-        let dx = if x < f32::from(bounds.origin.x) {
-            f32::from(bounds.origin.x) - x
-        } else if x > f32::from(bounds.origin.x + bounds.size.width) {
-            x - f32::from(bounds.origin.x + bounds.size.width)
-        } else {
-            0.0
-        };
-        let dy = if y < f32::from(bounds.origin.y) {
-            f32::from(bounds.origin.y) - y
-        } else if y > f32::from(bounds.origin.y + bounds.size.height) {
-            y - f32::from(bounds.origin.y + bounds.size.height)
-        } else {
-            0.0
-        };
+        let dx = if x < left { left - x } else if x > right { x - right } else { 0.0 };
+        let dy = if y < top { top - y } else if y > bottom { y - bottom } else { 0.0 };
         let distance = dx + dy;
         if distance < nearest_distance {
             nearest_distance = distance;
@@ -993,6 +1036,40 @@ pub fn display_for_point(
     nearest.or(fallback)
 }
 
+/// Centers a normal window in the work area of the monitor under the cursor
+/// and returns logical bounds plus the matching GPUI display id.
+pub fn centered_window_placement(
+    displays: &[std::rc::Rc<dyn gpui::PlatformDisplay>],
+    logical_width: f32,
+    logical_height: f32,
+    min_width: f32,
+    min_height: f32,
+) -> (f32, f32, f32, f32, Option<gpui::DisplayId>) {
+    unsafe {
+        let mut cursor = POINT::default();
+        let _ = GetCursorPos(&mut cursor);
+        let geometry = monitor_geometry_for_point(cursor.x, cursor.y).unwrap_or(MonitorGeometry {
+            rect: RECT { left: 0, top: 0, right: 1920, bottom: 1080 },
+            work: RECT { left: 0, top: 0, right: 1920, bottom: 1080 },
+            scale: 1.0,
+        });
+        let scale = geometry.scale.max(0.25);
+        let work = geometry.work;
+        let work_left = work.left as f32 / scale;
+        let work_top = work.top as f32 / scale;
+        let work_width = (work.right - work.left) as f32 / scale;
+        let work_height = (work.bottom - work.top) as f32 / scale;
+        let width = logical_width.min((work_width - 40.0).max(min_width));
+        let height = logical_height.min((work_height - 80.0).max(min_height));
+        let x = work_left + (work_width - width) / 2.0;
+        let y = work_top + (work_height - height) / 2.0;
+        let center_x = (work.left + work.right) as f32 / 2.0;
+        let center_y = (work.top + work.bottom) as f32 / 2.0;
+        let display_id = display_for_physical_point(displays, center_x, center_y);
+        (x, y, width, height, display_id)
+    }
+}
+
 /// Places a freshly created clipboard window using the already calculated
 /// logical bounds. GPUI applies its own default bounds when windows overlap,
 /// so without this native correction the panel can open on the primary display.
@@ -1002,9 +1079,10 @@ pub fn place_new_clipboard_window(
     logical_y: f32,
     logical_width: f32,
     logical_height: f32,
+    scale: f32,
 ) {
     if let Some(bits) = hwnd_isize(window) {
-        place_new_clipboard_window_hwnd(bits, logical_x, logical_y, logical_width, logical_height);
+        place_new_clipboard_window_hwnd(bits, logical_x, logical_y, logical_width, logical_height, scale);
     }
 }
 
@@ -1014,11 +1092,17 @@ pub fn place_new_clipboard_window_hwnd(
     logical_y: f32,
     logical_width: f32,
     logical_height: f32,
+    scale: f32,
 ) {
+    mark_non_rude_hwnd(hwnd_bits);
     unsafe {
         let h = HWND(hwnd_bits as *mut c_void);
-        let dpi = GetDpiForWindow(h);
-        let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
+        let scale = if scale > 0.0 {
+            scale
+        } else {
+            let dpi = GetDpiForWindow(h);
+            if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 }
+        };
         let mut rect = RECT::default();
         let mut client = RECT::default();
         let (border_w, border_h, left_offset, top_offset) = if GetWindowRect(h, &mut rect).is_ok()
@@ -1050,26 +1134,8 @@ pub fn place_new_clipboard_window_hwnd(
             height,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
-        // GPUI can reapply its own bounds on the first frame. Re-assert the
-        // native position after a short delay so a secondary monitor stays put.
-        let hwnd_bits = h.0 as isize;
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(120));
-            unsafe {
-                let h = HWND(hwnd_bits as *mut c_void);
-                let _ = SetWindowPos(
-                    h,
-                    Some(HWND_TOPMOST),
-                    x,
-                    y,
-                    width,
-                    height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            }
-        });
         super::log::write(&format!(
-            "clipboard placement: new window corrected to ({x},{y}) outer {width}x{height} scale={scale}"
+            "clipboard placement: new window placed at ({x},{y}) outer {width}x{height} scale={scale}"
         ));
     }
 }
@@ -1137,38 +1203,110 @@ pub fn begin_window_drag(window: &gpui::Window) {
     super::log::write("window drag: posted HTCAPTION move request");
 }
 
-pub fn prepare_popup(hwnd: HWND) {
+/// Marks a window as non-rude so Windows does not treat it as a fullscreen
+/// app (which would trigger Do Not Disturb / hide notifications).
+pub fn mark_non_rude_hwnd(hwnd_bits: isize) {
+    if hwnd_bits == 0 {
+        return;
+    }
     unsafe {
-        // Windows 11 rounded corners.
-        let preference = DWM_WINDOW_CORNER_PREFERENCE(2); // DWMWCP_ROUND
+        let _ = SetPropW(
+            HWND(hwnd_bits as *mut c_void),
+            windows::core::w!("NonRudeHWND"),
+            Some(HANDLE(1 as *mut c_void)),
+        );
+    }
+}
+
+pub fn mark_non_rude(window: &gpui::Window) {
+    if let Some(bits) = hwnd_isize(window) {
+        mark_non_rude_hwnd(bits);
+    }
+}
+
+/// Detect Windows high-contrast mode via SPI_GETHIGHCONTRAST.
+pub fn system_high_contrast() -> bool {
+    use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST};
+    unsafe {
+        let mut hc = HIGHCONTRASTW {
+            cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32,
+            ..Default::default()
+        };
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cbSize,
+            Some(&mut hc as *mut _ as *mut c_void),
+            Default::default(),
+        )
+        .is_ok()
+            && (hc.dwFlags & HCF_HIGHCONTRASTON) == HCF_HIGHCONTRASTON
+    }
+}
+
+pub fn system_appearance() -> crate::theme::SystemAppearance {
+    if system_high_contrast() {
+        crate::theme::SystemAppearance::HighContrast
+    } else {
+        // UISettings Foreground is light when Windows is in dark mode.
+        use windows::UI::ViewManagement::{UIColorType, UISettings};
+        let dark = UISettings::new()
+            .ok()
+            .and_then(|settings| settings.GetColorValue(UIColorType::Foreground).ok())
+            .map(|c| (5 * c.G as u32) + (2 * c.R as u32) + c.B as u32 > 8 * 128)
+            .unwrap_or(false);
+        if dark {
+            crate::theme::SystemAppearance::Dark
+        } else {
+            crate::theme::SystemAppearance::Light
+        }
+    }
+}
+
+/// Safe Win11 window chrome: rounded corners, dark frame and border only.
+/// Does NOT change DWM backdrop or hit testing.
+pub fn apply_window_chrome(hwnd: HWND, mode: crate::theme::ShellMode, theme: &crate::theme::Theme) {
+    mark_non_rude_hwnd(hwnd.0 as isize);
+    let rgb_colorref = |rgb: u32| -> u32 {
+        ((rgb & 0xFF) << 16) | (rgb & 0x00FF00) | ((rgb >> 16) & 0xFF)
+    };
+    let appearance = system_appearance();
+    let dark: BOOL = mode.use_dark_frame(appearance, theme).into();
+    unsafe {
+        let corner = DWM_WINDOW_CORNER_PREFERENCE(match mode {
+            crate::theme::ShellMode::Pin | crate::theme::ShellMode::Overlay => 1,
+            _ => 2,
+        });
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
-            &preference as *const _ as *const c_void,
-            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            &corner as *const _ as *const c_void,
+            size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
         );
-
-        // The panel uses the light Win11 palette; keep DWM from forcing a dark frame.
-        let dark: BOOL = false.into();
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             &dark as *const _ as *const c_void,
-            std::mem::size_of::<BOOL>() as u32,
+            size_of::<BOOL>() as u32,
         );
-
-        // Hide the 1px DWM border where supported (DWMWA_COLOR_NONE).
-        let border: u32 = 0xFFFF_FFFE;
+        let border: u32 = if appearance == crate::theme::SystemAppearance::HighContrast {
+            rgb_colorref(theme.text)
+        } else if matches!(mode, crate::theme::ShellMode::Pin | crate::theme::ShellMode::Overlay) {
+            0xFFFF_FFFE
+        } else {
+            rgb_colorref(theme.border())
+        };
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR,
             &border as *const _ as *const c_void,
-            4,
+            size_of::<u32>() as u32,
         );
-
-        let dpi = GetDpiForWindow(hwnd);
-        super::log::write(&format!("prepare_popup hwnd={hwnd:?} dpi={dpi}"));
     }
+}
+
+pub fn prepare_popup(hwnd: HWND) {
+    apply_window_chrome(hwnd, crate::theme::ShellMode::Flyout, crate::theme::by_id(&crate::config::load_or_create().theme));
 }
 /// Places an existing clipboard window at an exact logical client position.
 pub fn place_clipboard_at(
@@ -1178,9 +1316,10 @@ pub fn place_clipboard_at(
     logical_width: f32,
     logical_height: f32,
     always_on_top: bool,
+    scale: f32,
 ) {
     if let Some(bits) = hwnd_isize(window) {
-        place_clipboard_at_hwnd(bits, logical_x, logical_y, logical_width, logical_height, always_on_top);
+        place_clipboard_at_hwnd(bits, logical_x, logical_y, logical_width, logical_height, always_on_top, scale);
     }
 }
 
@@ -1191,11 +1330,16 @@ pub fn place_clipboard_at_hwnd(
     logical_width: f32,
     logical_height: f32,
     always_on_top: bool,
+    scale: f32,
 ) {
     let hwnd = HWND(hwnd_bits as *mut c_void);
     unsafe {
-        let dpi = GetDpiForWindow(hwnd);
-        let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
+        let scale = if scale > 0.0 {
+            scale
+        } else {
+            let dpi = GetDpiForWindow(hwnd);
+            if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 }
+        };
         let client_width = (logical_width * scale).round() as i32;
         let client_height = (logical_height * scale).round() as i32;
 
@@ -1260,8 +1404,14 @@ pub fn place_and_show_at(
     anchor_x: Option<i32>,
 ) {
     unsafe {
-        let dpi = GetDpiForWindow(hwnd);
-        let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
+        let mut probe_cursor = POINT::default();
+        let _ = GetCursorPos(&mut probe_cursor);
+        let scale = monitor_geometry_for_point(probe_cursor.x, probe_cursor.y)
+            .map(|geometry| geometry.scale)
+            .unwrap_or_else(|| {
+                let dpi = GetDpiForWindow(hwnd);
+                if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 }
+            });
         let client_width = (logical_width * scale).round() as i32;
         let client_height = (logical_height * scale).round() as i32;
         if client_width <= 0 || client_height <= 0 {
@@ -1330,7 +1480,7 @@ pub fn place_and_show_at(
         ) {
             Ok(()) => {
                 super::log::write(&format!(
-                    "placed at ({x},{y}) outer {width}x{height}, client {client_width}x{client_height}, border {border_w}x{border_h} (logical {logical_width}x{logical_height}); cursor=({},{}); screen=({},{},{},{}); bottom_flush=true; topmost={always_on_top}; dpi={dpi}",
+                    "placed at ({x},{y}) outer {width}x{height}, client {client_width}x{client_height}, border {border_w}x{border_h} (logical {logical_width}x{logical_height}); cursor=({},{}); screen=({},{},{},{}); bottom_flush=true; topmost={always_on_top}; scale={scale}",
                     cursor.x,
                     cursor.y,
                     screen.left,

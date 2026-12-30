@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, MouseButton,
-    MouseDownEvent, Render, SharedString, Window, div, prelude::*, px, rgb,
+    MouseDownEvent, Render, SharedString, Window, div, prelude::*, px, rgb, rgba,
 };
+use crate::platform;
 
 use crate::platform::clipboard::{ClipboardEntry, DeletedEntry, SearchCommand};
 use crate::platform::clipboard_sensitive;
@@ -40,6 +41,7 @@ pub struct ClipboardView {
     notice_seq: u64,
     undo: Option<(DeletedEntry, Instant)>,
     revealed: HashSet<i64>,
+    _appearance_sub: gpui::Subscription,
 }
 
 /// Calculates the preferred logical window height from the configured visible
@@ -64,8 +66,12 @@ impl ClipboardView {
         item_font_size: u32,
         mask_sensitive: bool,
         theme: &'static Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let _appearance_sub = cx.observe_window_appearance(window, |_this, window, cx| {
+                        cx.notify();
+        });
         let query = cx.new(|cx| TextInput::new("搜索剪贴板历史", "", cx));
         cx.observe(&query, |this, _entity, cx| {
             this.selected = 0;
@@ -87,6 +93,7 @@ impl ClipboardView {
             notice_seq: 0,
             undo: None,
             revealed: HashSet::new(),
+            _appearance_sub,
         }
     }
 

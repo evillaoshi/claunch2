@@ -230,3 +230,143 @@ pub fn by_id(id: &str) -> &'static Theme {
 pub fn exists(id: &str) -> bool {
     ALL.iter().any(|theme| theme.id == id)
 }
+
+/// Controls how the native window shell (DWM backdrop, frame, corner,
+/// caption) follows the selected theme and Windows appearance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellMode {
+    /// Taskbar-style panel: Acrylic/Transient backdrop, no activation, rounded.
+    Flyout,
+    /// Clipboard history: Acrylic/Transient backdrop, light-tinted cards.
+    Clipboard,
+    /// Settings dialog: Mica/Mica Alt backdrop with standard caption buttons.
+    Settings,
+    /// Small dialog: Mica backdrop with standard caption buttons.
+    Dialog,
+    /// Borderless always-on-top pinned image.
+    Pin,
+    /// Fullscreen capture overlay (transparent, non-rude).
+    Overlay,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemAppearance {
+    Light,
+    Dark,
+    HighContrast,
+}
+
+/// Native Win11 backdrop kind. Values match `DWMWA_SYSTEMBACKDROP_TYPE`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellBackdrop {
+    /// No system backdrop; use opaque/solid themed background.
+    None = 1,
+    /// Transient Acrylic blur (best for flyouts/popups).
+    Transient = 2,
+    /// Desktop + wallpaper blur (Mica).
+    Mica = 3,
+    /// Mica Alt (stronger tinted Mica, suitable for settings/tabbed sheets).
+    MicaAlt = 4,
+}
+
+impl ShellMode {
+    pub fn backdrop(self, appearance: SystemAppearance) -> ShellBackdrop {
+        if appearance == SystemAppearance::HighContrast {
+            return ShellBackdrop::None;
+        }
+        match self {
+            ShellMode::Flyout | ShellMode::Clipboard => ShellBackdrop::Transient,
+            ShellMode::Settings | ShellMode::Dialog => ShellBackdrop::MicaAlt,
+            ShellMode::Pin | ShellMode::Overlay => ShellBackdrop::None,
+        }
+    }
+
+    /// Whether the native caption/frame should be dark-mode themed.
+    pub fn use_dark_frame(self, appearance: SystemAppearance, theme: &Theme) -> bool {
+        match appearance {
+            SystemAppearance::HighContrast => true,
+            SystemAppearance::Dark => true,
+            SystemAppearance::Light => theme.dark,
+        }
+    }
+
+    /// Translucent container background over the system backdrop, in 0xRRGGBBAA.
+    /// Fully opaque for high contrast so text stays readable.
+    pub fn container_bg(self, theme: &Theme, appearance: SystemAppearance) -> u32 {
+        if appearance == SystemAppearance::HighContrast {
+            return (theme.frame << 8) | 0xFF;
+        }
+        let base = if self == ShellMode::Clipboard { theme.popup } else { theme.frame };
+        let alpha: u32 = match self {
+            ShellMode::Flyout | ShellMode::Clipboard => 0xE6,
+            ShellMode::Settings | ShellMode::Dialog => 0xD9,
+            ShellMode::Pin | ShellMode::Overlay => 0x00,
+        };
+        (base << 8) | alpha
+    }
+}
+
+/// Convert a GPUI `WindowAppearance` into our shell appearance.
+pub fn system_appearance_from(appearance: gpui::WindowAppearance) -> SystemAppearance {
+    use gpui::WindowAppearance;
+    match appearance {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => SystemAppearance::Dark,
+        WindowAppearance::Light | WindowAppearance::VibrantLight => SystemAppearance::Light,
+    }
+}
+
+/// Complete UI color token set for light / dark / high-contrast system modes.
+#[derive(Clone, Copy, Debug)]
+pub struct UiTokens {
+    pub bg: u32,
+    pub card: u32,
+    pub sidebar: u32,
+    pub border: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub accent: u32,
+    pub accent_light: u32,
+    pub hover: u32,
+    pub danger: u32,
+}
+
+pub fn ui_tokens(appearance: SystemAppearance) -> UiTokens {
+    match appearance {
+        SystemAppearance::Light => UiTokens {
+            bg: 0xF3F3F3,
+            card: 0xFFFFFF,
+            sidebar: 0xF8F8F8,
+            border: 0xE2E2E2,
+            text: 0x1B1B1B,
+            muted: 0x616161,
+            accent: 0x005FB8,
+            accent_light: 0xE8F1FB,
+            hover: 0xEDEDED,
+            danger: 0xC42B1C,
+        },
+        SystemAppearance::Dark => UiTokens {
+            bg: 0x202020,
+            card: 0x2B2B2B,
+            sidebar: 0x252525,
+            border: 0x3B3B3B,
+            text: 0xF3F3F3,
+            muted: 0xA6A6A6,
+            accent: 0x60CDFF,
+            accent_light: 0x2B3D4A,
+            hover: 0x333333,
+            danger: 0xFF6B5C,
+        },
+        SystemAppearance::HighContrast => UiTokens {
+            bg: 0x000000,
+            card: 0x000000,
+            sidebar: 0x000000,
+            border: 0xFFFFFF,
+            text: 0xFFFFFF,
+            muted: 0xE0E0E0,
+            accent: 0xFFFF00,
+            accent_light: 0x202000,
+            hover: 0x333333,
+            danger: 0xFF5C5C,
+        },
+    }
+}

@@ -7,7 +7,7 @@ use crate::{
     DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity, EntityId, EventEmitter,
     FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs, Hsla, InputHandler, IsZero,
     KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId,
-    LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent,
+    LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseCancelEvent, MouseEvent,
     MouseMoveEvent, MouseUpEvent, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
     PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, PromptButton, PromptLevel, Quad,
     Render, RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge,
@@ -3603,6 +3603,11 @@ impl Window {
                 self.modifiers = mouse_up.modifiers;
                 PlatformInput::MouseUp(mouse_up)
             }
+            PlatformInput::MouseCancel(mouse_cancel) => {
+                self.mouse_position = mouse_cancel.position;
+                self.modifiers = mouse_cancel.modifiers;
+                PlatformInput::MouseCancel(mouse_cancel)
+            }
             PlatformInput::MouseExited(mouse_exited) => {
                 self.modifiers = mouse_exited.modifiers;
                 PlatformInput::MouseExited(mouse_exited)
@@ -3712,6 +3717,15 @@ impl Window {
         }
 
         self.rendered_frame.mouse_listeners = mouse_listeners;
+
+        if event.is::<MouseCancelEvent>() {
+            // A cancelled interaction must not leave a drag preview or pressed
+            // element behind; views also receive MouseCancelEvent to clear
+            // their own drag state.
+            cx.active_drag = None;
+            self.refresh();
+            return;
+        }
 
         if cx.has_active_drag() {
             if event.is::<MouseMoveEvent>() {

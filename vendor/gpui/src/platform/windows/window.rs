@@ -53,6 +53,8 @@ pub struct WindowsWindowState {
     pub click_state: ClickState,
     pub current_cursor: Option<HCURSOR>,
     pub nc_button_pressed: Option<u32>,
+    /// Bitmask of mouse buttons currently holding capture.
+    pub captured_buttons: u8,
 
     pub display: WindowsDisplay,
     fullscreen: Option<StyleAndBounds>,
@@ -69,6 +71,7 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) handle: AnyWindowHandle,
     pub(crate) hide_title_bar: bool,
     pub(crate) is_movable: bool,
+    pub(crate) is_resizable: bool,
     pub(crate) executor: ForegroundExecutor,
     pub(crate) windows_version: WindowsVersion,
     pub(crate) validation_number: usize,
@@ -139,6 +142,7 @@ impl WindowsWindowState {
             click_state,
             current_cursor,
             nc_button_pressed,
+            captured_buttons: 0,
             display,
             fullscreen,
             initial_placement,
@@ -226,6 +230,7 @@ impl WindowsWindowInner {
             handle: context.handle,
             hide_title_bar: context.hide_title_bar,
             is_movable: context.is_movable,
+            is_resizable: context.is_resizable,
             executor: context.executor.clone(),
             windows_version: context.windows_version,
             validation_number: context.validation_number,
@@ -345,6 +350,7 @@ struct WindowCreateContext {
     hide_title_bar: bool,
     display: WindowsDisplay,
     is_movable: bool,
+    is_resizable: bool,
     min_size: Option<Size<Pixels>>,
     executor: ForegroundExecutor,
     current_cursor: Option<HCURSOR>,
@@ -424,6 +430,7 @@ impl WindowsWindow {
             hide_title_bar,
             display,
             is_movable: params.is_movable,
+            is_resizable: params.is_resizable,
             min_size: params.window_min_size,
             executor,
             current_cursor,
@@ -857,8 +864,13 @@ impl PlatformWindow for WindowsWindow {
         self.0.state.borrow().renderer.gpu_specs().log_err()
     }
 
-    fn update_ime_position(&self, _bounds: Bounds<Pixels>) {
-        // There is no such thing on Windows.
+    fn update_ime_position(&self, bounds: Bounds<Pixels>) {
+        let scale = self.0.state.borrow().scale_factor;
+        let x = (bounds.origin.x.0 * scale).round() as i32;
+        let y = (bounds.origin.y.0 * scale).round() as i32;
+        let width = ((bounds.size.width.0 * scale).round() as i32).max(1);
+        let height = ((bounds.size.height.0 * scale).round() as i32).max(1);
+        super::events::apply_ime_position(self.0.hwnd, x, y, width, height);
     }
 }
 

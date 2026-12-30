@@ -361,6 +361,16 @@ impl PinView {
             crate::platform::log::write(&format!("pin: OCR {tag} selection cleared"));
         }
     }
+
+    fn finish_ocr_pointer(&mut self, log: bool, cx: &mut Context<Self>) {
+        let had_handle = self.ocr_handle.take().is_some();
+        let was_selecting = self.ocr_selecting;
+        self.ocr_selecting = false;
+        if log && (had_handle || was_selecting) {
+            self.log_ocr_selection(if had_handle { "handle" } else { "drag" });
+        }
+        cx.notify();
+    }
 }
 
 impl Render for PinView {
@@ -500,11 +510,13 @@ impl Render for PinView {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _event: &gpui::MouseUpEvent, _window, cx| {
-                let had_handle = this.ocr_handle.take().is_some();
-                let was_selecting = this.ocr_selecting;
-                this.ocr_selecting = false;
-                if had_handle || was_selecting { this.log_ocr_selection(if had_handle { "handle" } else { "drag" }); }
-                cx.notify();
+                this.finish_ocr_pointer(true, cx);
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _event: &gpui::MouseUpEvent, _window, cx| {
+                this.finish_ocr_pointer(true, cx);
+            }))
+            .on_mouse_cancel(cx.listener(|this, _event, _window, cx| {
+                this.finish_ocr_pointer(false, cx);
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();

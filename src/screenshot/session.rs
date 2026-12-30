@@ -55,6 +55,7 @@ pub fn start(cx: &mut App) {
         // Force OS-level foreground focus: in an RDP/terminal session the
         // invoking console often keeps foreground even though GPUI created a
         // focused window, so key presses would not reach the overlay.
+        crate::platform::win::mark_non_rude(window);
         if let Some(hwnd) = crate::platform::win::hwnd(window) {
             activate_overlay(hwnd);
         }

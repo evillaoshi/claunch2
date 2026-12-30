@@ -6,8 +6,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     Bounds, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable, IntoElement,
     KeyDownEvent, MouseButton, ObjectFit, Pixels, Point, Render, RenderImage, ScrollDelta,
-    ScrollWheelEvent, SharedString, Subscription, TextOverflow, Window, div, img, prelude::*, px,
-    rgb,
+    ScrollWheelEvent, SharedString, Subscription, TextOverflow, Window, div, img, prelude::*, px, rgb,
 };
 
 use crate::config::{self, AppConfig};
@@ -1831,6 +1830,13 @@ impl Render for Flyout {
                 } else if delta < -0.1 {
                     this.switch_page(1, cx);
                 }
+            }))
+            .on_mouse_cancel(cx.listener(|this, _event, window, cx| {
+                cx.stop_active_drag(window);
+                this.tab_insert = None;
+                this.tab_drag_index.set(None);
+                this.item_drop = None;
+                cx.notify();
             }))
             .child(header)
             .child(tab_row)

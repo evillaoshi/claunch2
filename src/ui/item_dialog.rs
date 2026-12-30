@@ -2,7 +2,7 @@
 
 use gpui::{
     App, Context, Div, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent, Render,
-    SharedString, Stateful, Window, div, prelude::*, px, rgb,
+    SharedString, Stateful, Window, div, prelude::*, px, rgb, rgba,
 };
 
 use crate::config::{self, AppConfig, ItemConfig};
@@ -17,6 +17,21 @@ const TEXT: u32 = 0x1B1B1B;
 const MUTED: u32 = 0x616161;
 const ACCENT: u32 = 0x005FB8;
 const HOVER: u32 = 0xEDEDED;
+const BG_DARK: u32 = 0x202020;
+const CARD_DARK: u32 = 0x2B2B2B;
+const BORDER_DARK: u32 = 0x3B3B3B;
+const TEXT_DARK: u32 = 0xF3F3F3;
+const MUTED_DARK: u32 = 0xA6A6A6;
+const ACCENT_DARK: u32 = 0x60CDFF;
+const HOVER_DARK: u32 = 0x333333;
+
+fn palette(dark: bool) -> (u32, u32, u32, u32, u32, u32, u32) {
+    if dark {
+        (BG_DARK, CARD_DARK, BORDER_DARK, TEXT_DARK, MUTED_DARK, ACCENT_DARK, HOVER_DARK)
+    } else {
+        (BG, CARD, BORDER, TEXT, MUTED, ACCENT, HOVER)
+    }
+}
 
 pub struct ItemPropertiesView {
     page: usize,
@@ -29,6 +44,8 @@ pub struct ItemPropertiesView {
     focus_handle: FocusHandle,
     sender: async_channel::Sender<MonitorEvent>,
     status: SharedString,
+    appearance: crate::theme::SystemAppearance,
+    _appearance_sub: gpui::Subscription,
 }
 
 impl ItemPropertiesView {
@@ -37,6 +54,7 @@ impl ItemPropertiesView {
         page: usize,
         index: usize,
         sender: async_channel::Sender<MonitorEvent>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let item = config
@@ -65,7 +83,13 @@ impl ItemPropertiesView {
                 cx,
             )
         });
-        Self {
+        let appearance = platform::win::system_appearance();
+        let theme = crate::theme::by_id(&config.theme);
+        let _appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+            this.appearance = platform::win::system_appearance();
+                        cx.notify();
+        });
+                Self {
             page,
             index,
             label,
@@ -76,6 +100,8 @@ impl ItemPropertiesView {
             focus_handle: cx.focus_handle(),
             sender,
             status: "修改后点“确定”保存".into(),
+            appearance,
+            _appearance_sub,
         }
     }
 
@@ -133,12 +159,15 @@ impl Focusable for ItemPropertiesView {
 
 impl Render for ItemPropertiesView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dark = self.appearance != crate::theme::SystemAppearance::Light;
+        let (bg, card, border, text, muted, accent, hover) = palette(dark);
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(BG))
-            .font_family("Microsoft YaHei UI")
+            .bg(rgb(bg))
+            .text_color(rgb(text))
+            .font_family("Segoe UI Variable")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|_this, event: &KeyDownEvent, window, _cx| {
                 if event.keystroke.key == "escape" {
@@ -152,19 +181,21 @@ impl Render for ItemPropertiesView {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(field("名称", self.label.clone()))
+                    .child(field("名称", self.label.clone(), dark))
                     .child(field_with_browse(
                         "文件名",
                         self.command.clone(),
                         "browse-command",
+                        dark,
                         cx,
                     ))
-                    .child(field("参数", self.args.clone()))
-                    .child(field("工作目录", self.workdir.clone()))
+                    .child(field("参数", self.args.clone(), dark))
+                    .child(field("工作目录", self.workdir.clone(), dark))
                     .child(field_with_browse(
                         "图标",
                         self.icon.clone(),
                         "browse-icon",
+                        dark,
                         cx,
                     )),
             )
@@ -176,13 +207,13 @@ impl Render for ItemPropertiesView {
                     .items_center()
                     .gap(px(8.))
                     .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(border))
                     .child(
                         div()
                             .flex_1()
                             .truncate()
                             .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(if dark { MUTED_DARK } else { MUTED }))
                             .child(self.status.clone()),
                     )
                     .child(
@@ -201,7 +232,7 @@ impl Render for ItemPropertiesView {
     }
 }
 
-fn field(label: &'static str, input: Entity<TextInput>) -> Div {
+fn field(label: &'static str, input: Entity<TextInput>, dark: bool) -> Div {
     div()
         .flex()
         .flex_col()
@@ -209,7 +240,7 @@ fn field(label: &'static str, input: Entity<TextInput>) -> Div {
         .child(
             div()
                 .text_size(px(11.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(if dark { MUTED_DARK } else { MUTED }))
                 .child(label),
         )
         .child(input)
@@ -219,6 +250,7 @@ fn field_with_browse(
     label: &'static str,
     input: Entity<TextInput>,
     id: &'static str,
+    dark: bool,
     cx: &mut Context<ItemPropertiesView>,
 ) -> Div {
     div()
@@ -228,7 +260,7 @@ fn field_with_browse(
         .child(
             div()
                 .text_size(px(11.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(if dark { MUTED_DARK } else { MUTED }))
                 .child(label),
         )
         .child(

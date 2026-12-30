@@ -20,7 +20,7 @@ use crate::{
     DispatchPhase, Display, Element, ElementId, Entity, FocusHandle, Global, GlobalElementId,
     Hitbox, HitboxBehavior, HitboxId, InspectorElementId, IntoElement, IsZero, KeyContext,
     KeyDownEvent, KeyUpEvent, KeyboardButton, KeyboardClickEvent, LayoutId, ModifiersChangedEvent,
-    MouseButton, MouseClickEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Overflow,
+    MouseButton, MouseCancelEvent, MouseClickEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Overflow,
     ParentElement, Pixels, Point, Render, ScrollWheelEvent, SharedString, Size, Style,
     StyleRefinement, Styled, Task, TooltipId, Visibility, Window, WindowControlArea, point, px,
     size,
@@ -256,6 +256,21 @@ impl Interactivity {
             }));
     }
 
+    /// Bind a callback that is invoked when the platform cancels the current
+    /// mouse interaction (capture lost, window deactivated, or a modal cancel).
+    /// Unlike `on_mouse_up`, this does not require hover and must not trigger
+    /// click actions; views use it to clear drag/pressed state.
+    pub fn on_mouse_cancel(
+        &mut self,
+        listener: impl Fn(&MouseCancelEvent, &mut Window, &mut App) + 'static,
+    ) {
+        self.mouse_cancel_listeners
+            .push(Box::new(move |event, phase, _hitbox, window, cx| {
+                if phase == DispatchPhase::Bubble {
+                    (listener)(event, window, cx);
+                }
+            }));
+    }
     /// Bind the given callback to the mouse move event, during the bubble phase
     /// The imperative API equivalent to [`InteractiveElement::on_mouse_move`]
     ///
@@ -796,6 +811,14 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    /// Bind the given callback to a platform mouse-interaction cancel event.
+    fn on_mouse_cancel(
+        mut self,
+        listener: impl Fn(&MouseCancelEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.interactivity().on_mouse_cancel(listener);
+        self
+    }
     /// Bind the given callback to the mouse move event, during the bubble phase
     /// The fluent API equivalent to [`Interactivity::on_mouse_move`]
     ///
@@ -1185,6 +1208,8 @@ pub(crate) type MouseDownListener =
     Box<dyn Fn(&MouseDownEvent, DispatchPhase, &Hitbox, &mut Window, &mut App) + 'static>;
 pub(crate) type MouseUpListener =
     Box<dyn Fn(&MouseUpEvent, DispatchPhase, &Hitbox, &mut Window, &mut App) + 'static>;
+pub(crate) type MouseCancelListener =
+    Box<dyn Fn(&MouseCancelEvent, DispatchPhase, &Hitbox, &mut Window, &mut App) + 'static>;
 
 pub(crate) type MouseMoveListener =
     Box<dyn Fn(&MouseMoveEvent, DispatchPhase, &Hitbox, &mut Window, &mut App) + 'static>;
@@ -1509,6 +1534,7 @@ pub struct Interactivity {
     pub(crate) mouse_down_listeners: Vec<MouseDownListener>,
     pub(crate) mouse_up_listeners: Vec<MouseUpListener>,
     pub(crate) mouse_move_listeners: Vec<MouseMoveListener>,
+    pub(crate) mouse_cancel_listeners: Vec<MouseCancelListener>,
     pub(crate) scroll_wheel_listeners: Vec<ScrollWheelListener>,
     pub(crate) key_down_listeners: Vec<KeyDownListener>,
     pub(crate) key_up_listeners: Vec<KeyUpListener>,
@@ -1703,6 +1729,7 @@ impl Interactivity {
             || !self.mouse_up_listeners.is_empty()
             || !self.mouse_down_listeners.is_empty()
             || !self.mouse_move_listeners.is_empty()
+            || !self.mouse_cancel_listeners.is_empty()
             || !self.click_listeners.is_empty()
             || !self.scroll_wheel_listeners.is_empty()
             || self.drag_listener.is_some()
@@ -2058,6 +2085,13 @@ impl Interactivity {
             })
         }
 
+        for listener in self.mouse_cancel_listeners.drain(..) {
+            let hitbox = hitbox.clone();
+            window.on_mouse_event(move |event: &MouseCancelEvent, phase, window, cx| {
+                listener(event, phase, &hitbox, window, cx);
+            })
+        }
+
         for listener in self.scroll_wheel_listeners.drain(..) {
             let hitbox = hitbox.clone();
             window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
@@ -2130,6 +2164,7 @@ impl Interactivity {
                     .clicked_state
                     .get_or_insert_with(Default::default)
                     .clone();
+                let clicked_state_cancel = clicked_state.clone();
 
                 window.on_mouse_event({
                     let pending_mouse_down = pending_mouse_down.clone();
@@ -2209,6 +2244,7 @@ impl Interactivity {
                     });
                 }
 
+                let pending_mouse_down_cancel = pending_mouse_down.clone();
                 window.on_mouse_event({
                     let mut captured_mouse_down = None;
                     let hitbox = hitbox.clone();
@@ -2242,6 +2278,19 @@ impl Interactivity {
                                     listener(&mouse_click, window, cx);
                                 }
                             }
+                        }
+                    }
+                });
+
+                window.on_mouse_event({
+                    move |_: &MouseCancelEvent, phase, window, _cx| {
+                        if phase == DispatchPhase::Capture {
+                            let mut pending = pending_mouse_down_cancel.borrow_mut();
+                            if pending.is_some() {
+                                pending.take();
+                                window.refresh();
+                            }
+                            *clicked_state_cancel.borrow_mut() = ElementClickedState::default();
                         }
                     }
                 });

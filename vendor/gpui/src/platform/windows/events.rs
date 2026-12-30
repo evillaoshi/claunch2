@@ -30,6 +30,44 @@ pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_USER + 7;
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 const AUTO_HIDE_TASKBAR_THICKNESS_PX: i32 = 1;
 
+fn mouse_button_bit(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Left => 1,
+        MouseButton::Right => 2,
+        MouseButton::Middle => 4,
+        MouseButton::Navigate(NavigationDirection::Back) => 8,
+        MouseButton::Navigate(NavigationDirection::Forward) => 16,
+    }
+}
+
+pub(crate) fn apply_ime_position(handle: HWND, x: i32, y: i32, width: i32, height: i32) {
+    unsafe {
+        let ctx = ImmGetContext(handle);
+        if ctx.is_invalid() {
+            return;
+        }
+        let point = POINT { x, y };
+        let composition = COMPOSITIONFORM {
+            dwStyle: CFS_POINT,
+            ptCurrentPos: point,
+            ..Default::default()
+        };
+        ImmSetCompositionWindow(ctx, &composition as _).ok().log_err();
+        let candidate = CANDIDATEFORM {
+            dwIndex: 0,
+            dwStyle: CFS_EXCLUDE,
+            ptCurrentPos: point,
+            rcArea: RECT {
+                left: x,
+                top: y,
+                right: x + width.max(1),
+                bottom: y + height.max(1),
+            },
+        };
+        ImmSetCandidateWindow(ctx, &candidate as _).ok().log_err();
+        ImmReleaseContext(handle, ctx).ok().log_err();
+    }
+}
 impl WindowsWindowInner {
     pub(crate) fn handle_msg(
         self: &Rc<Self>,
@@ -39,7 +77,14 @@ impl WindowsWindowInner {
         lparam: LPARAM,
     ) -> LRESULT {
         let handled = match msg {
-            WM_ACTIVATE => self.handle_activate_msg(wparam),
+            WM_ACTIVATE => {
+                let activated = wparam.loword() > 0;
+                let handled = self.handle_activate_msg(wparam);
+                if !activated {
+                    self.cancel_mouse_interaction(handle);
+                }
+                handled
+            }
             WM_CREATE => self.handle_create_msg(handle),
             WM_MOVE => self.handle_move_msg(handle, lparam),
             WM_SIZE => self.handle_size_msg(wparam, lparam),
@@ -55,6 +100,17 @@ impl WindowsWindowInner {
             WM_CLOSE => self.handle_close_msg(),
             WM_DESTROY => self.handle_destroy_msg(handle),
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
+            WM_CAPTURECHANGED => {
+                self.cancel_mouse_interaction(handle);
+                Some(0)
+            }
+            WM_CANCELMODE => {
+                self.cancel_mouse_interaction(handle);
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                Some(0)
+            }
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(),
             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
             // Treat double click as a second single click, since we track the double clicks ourselves.
@@ -448,6 +504,7 @@ impl WindowsWindowInner {
         button: MouseButton,
         lparam: LPARAM,
     ) -> Option<isize> {
+        self.state.borrow_mut().captured_buttons |= mouse_button_bit(button);
         unsafe { SetCapture(handle) };
         let mut lock = self.state.borrow_mut();
         let Some(mut func) = lock.callbacks.input.take() else {
@@ -479,7 +536,14 @@ impl WindowsWindowInner {
         button: MouseButton,
         lparam: LPARAM,
     ) -> Option<isize> {
-        unsafe { ReleaseCapture().log_err() };
+        let release_capture = {
+            let mut lock = self.state.borrow_mut();
+            lock.captured_buttons &= !mouse_button_bit(button);
+            lock.captured_buttons == 0
+        };
+        if release_capture {
+            unsafe { ReleaseCapture().log_err() };
+        }
         let mut lock = self.state.borrow_mut();
         let Some(mut func) = lock.callbacks.input.take() else {
             return Some(1);
@@ -500,6 +564,40 @@ impl WindowsWindowInner {
         self.state.borrow_mut().callbacks.input = Some(func);
 
         if handled { Some(0) } else { Some(1) }
+    }
+
+    /// Clears captured-button state and tells the view layer to cancel its
+    /// drag/pressed interaction. Called for WM_CAPTURECHANGED, WM_CANCELMODE
+    /// and deactivation, but not for our own normal ReleaseCapture (bits are
+    /// already cleared by then).
+    fn cancel_mouse_interaction(&self, handle: HWND) {
+        let had_capture = {
+            let mut lock = self.state.borrow_mut();
+            let had = lock.captured_buttons != 0;
+            lock.captured_buttons = 0;
+            had
+        };
+        if !had_capture {
+            return;
+        }
+        let scale_factor = self.state.borrow().scale_factor;
+        let mut point = POINT::default();
+        let position = if unsafe { GetCursorPos(&mut point) }.is_ok() {
+            unsafe { ScreenToClient(handle, &mut point).ok().log_err() };
+            logical_point(point.x as f32, point.y as f32, scale_factor)
+        } else {
+            Point::default()
+        };
+        let mut lock = self.state.borrow_mut();
+        let Some(mut func) = lock.callbacks.input.take() else {
+            return;
+        };
+        drop(lock);
+        let _ = func(PlatformInput::MouseCancel(MouseCancelEvent {
+            position,
+            modifiers: current_modifiers(),
+        }));
+        self.state.borrow_mut().callbacks.input = Some(func);
     }
 
     fn handle_xbutton_msg(
@@ -613,53 +711,34 @@ impl WindowsWindowInner {
         if handled { Some(0) } else { Some(1) }
     }
 
-    fn retrieve_caret_position(&self) -> Option<POINT> {
+    fn retrieve_caret_rect(&self) -> Option<(i32, i32, i32, i32)> {
         self.with_input_handler_and_scale_factor(|input_handler, scale_factor| {
             let caret_range = input_handler.selected_text_range(false)?;
-            let caret_position = input_handler.bounds_for_range(caret_range.range)?;
-            Some(POINT {
-                // logical to physical
-                x: (caret_position.origin.x.0 * scale_factor) as i32,
-                y: (caret_position.origin.y.0 * scale_factor) as i32
-                    + ((caret_position.size.height.0 * scale_factor) as i32 / 2),
-            })
+            let bounds = input_handler.bounds_for_range(caret_range.range)?;
+            Some((
+                (bounds.origin.x.0 * scale_factor).round() as i32,
+                (bounds.origin.y.0 * scale_factor).round() as i32,
+                ((bounds.size.width.0 * scale_factor).round() as i32).max(1),
+                ((bounds.size.height.0 * scale_factor).round() as i32).max(1),
+            ))
         })
     }
 
     fn handle_ime_position(&self, handle: HWND) -> Option<isize> {
-        unsafe {
-            let ctx = ImmGetContext(handle);
-
-            let Some(caret_position) = self.retrieve_caret_position() else {
-                return Some(0);
-            };
-            {
-                let config = COMPOSITIONFORM {
-                    dwStyle: CFS_POINT,
-                    ptCurrentPos: caret_position,
-                    ..Default::default()
-                };
-                ImmSetCompositionWindow(ctx, &config as _).ok().log_err();
-            }
-            {
-                let config = CANDIDATEFORM {
-                    dwStyle: CFS_CANDIDATEPOS,
-                    ptCurrentPos: caret_position,
-                    ..Default::default()
-                };
-                ImmSetCandidateWindow(ctx, &config as _).ok().log_err();
-            }
-            ImmReleaseContext(handle, ctx).ok().log_err();
-            Some(0)
+        if let Some((x, y, width, height)) = self.retrieve_caret_rect() {
+            apply_ime_position(handle, x, y, width, height);
         }
+        Some(0)
     }
 
     fn handle_ime_composition(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
         let ctx = unsafe { ImmGetContext(handle) };
         let result = self.handle_ime_composition_inner(ctx, lparam);
         unsafe { ImmReleaseContext(handle, ctx).ok().log_err() };
+        let _ = self.handle_ime_position(handle);
         result
     }
+
 
     fn handle_ime_composition_inner(&self, ctx: HIMC, lparam: LPARAM) -> Option<isize> {
         let lparam = lparam.0 as u32;
@@ -886,37 +965,45 @@ impl WindowsWindowInner {
             return None;
         }
 
-        // default handler for resize areas
-        let hit = unsafe { DefWindowProcW(handle, msg, wparam, lparam) };
-        if matches!(
-            hit.0 as u32,
-            HTNOWHERE
-                | HTRIGHT
-                | HTLEFT
-                | HTTOPLEFT
-                | HTTOP
-                | HTTOPRIGHT
-                | HTBOTTOMRIGHT
-                | HTBOTTOM
-                | HTBOTTOMLEFT
-        ) {
-            return Some(hit.0);
+        // Only resizable windows should turn their edges into resize hit areas.
+        if self.is_resizable {
+            // default handler for resize areas
+            let hit = unsafe { DefWindowProcW(handle, msg, wparam, lparam) };
+            if matches!(
+                hit.0 as u32,
+                HTNOWHERE
+                    | HTRIGHT
+                    | HTLEFT
+                    | HTTOPLEFT
+                    | HTTOP
+                    | HTTOPRIGHT
+                    | HTBOTTOMRIGHT
+                    | HTBOTTOM
+                    | HTBOTTOMLEFT
+            ) {
+                return Some(hit.0);
+            }
         }
 
         if self.state.borrow().is_fullscreen() {
             return Some(HTCLIENT as _);
         }
 
-        let dpi = unsafe { GetDpiForWindow(handle) };
-        let frame_y = unsafe { GetSystemMetricsForDpi(SM_CYFRAME, dpi) };
+        if self.is_resizable {
+            let dpi = unsafe { GetDpiForWindow(handle) };
+            let frame_y = unsafe { GetSystemMetricsForDpi(SM_CYFRAME, dpi) };
 
-        let mut cursor_point = POINT {
-            x: lparam.signed_loword().into(),
-            y: lparam.signed_hiword().into(),
-        };
-        unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
-        if !self.state.borrow().is_maximized() && cursor_point.y >= 0 && cursor_point.y <= frame_y {
-            return Some(HTTOP as _);
+            let mut cursor_point = POINT {
+                x: lparam.signed_loword().into(),
+                y: lparam.signed_hiword().into(),
+            };
+            unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
+            if !self.state.borrow().is_maximized()
+                && cursor_point.y >= 0
+                && cursor_point.y <= frame_y
+            {
+                return Some(HTTOP as _);
+            }
         }
 
         Some(HTCLIENT as _)

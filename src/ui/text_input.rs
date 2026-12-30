@@ -55,6 +55,8 @@ pub struct TextInput {
     /// horizontally. Used by the multi-line arguments field.
     wrap: bool,
     is_selecting: bool,
+    /// Last (content len, ptr, selection, marked range) reported to the IME.
+    ime_state: Cell<Option<(usize, usize, usize, usize, usize, usize)>>,
 }
 
 impl TextInput {
@@ -82,6 +84,7 @@ impl TextInput {
             height: px(22.),
             wrap: false,
             is_selecting: false,
+            ime_state: Cell::new(None),
         }
     }
 
@@ -452,15 +455,16 @@ impl EntityInputHandler for TextInput {
             .map(|range| self.range_to_utf16(range))
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn unmark_text(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
         self.marked_range = None;
+        window.invalidate_character_coordinates();
     }
 
     fn replace_text_in_range(
         &mut self,
         range_utf16: Option<Range<usize>>,
         new_text: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let range = range_utf16
@@ -474,6 +478,7 @@ impl EntityInputHandler for TextInput {
                 .into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.marked_range.take();
+        window.invalidate_character_coordinates();
         cx.notify();
     }
 
@@ -482,7 +487,7 @@ impl EntityInputHandler for TextInput {
         range_utf16: Option<Range<usize>>,
         new_text: &str,
         new_selected_range_utf16: Option<Range<usize>>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let range = range_utf16
@@ -504,7 +509,7 @@ impl EntityInputHandler for TextInput {
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .map(|new_range| new_range.start + range.start..new_range.end + range.end)
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
-
+        window.invalidate_character_coordinates();
         cx.notify();
     }
 
@@ -968,7 +973,29 @@ impl Element for TextElement {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.focus_handle.is_focused(window);
+        if focused {
+            let (marked_start, marked_end) = self
+                .marked_range
+                .as_ref()
+                .map(|range| (range.start, range.end))
+                .unwrap_or((usize::MAX, usize::MAX));
+            let key = (
+                self.content.len(),
+                self.content.as_ptr() as usize,
+                self.selected_range.start,
+                self.selected_range.end,
+                marked_start,
+                marked_end,
+            );
+            if self.ime_state.get() != Some(key) {
+                self.ime_state.set(Some(key));
+                window.invalidate_character_coordinates();
+            }
+        } else if self.ime_state.take().is_some() {
+            self.ime_state.set(None);
+        }
         div()
             .flex()
             .w_full()
@@ -992,6 +1019,9 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up_out))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_cancel(cx.listener(|this, _event, _window, _cx| {
+                this.is_selecting = false;
+            }))
             .bg(rgb(0xFFFFFF))
             .border_1()
             .border_color(rgb(0xD6D6D6))

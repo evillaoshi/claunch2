@@ -583,6 +583,36 @@ impl OverlayView {
         self.selection = Some((l + dx, t + dy, r + dx, b + dy));
     }
 
+    /// Cancels the current pointer drag (capture lost, window deactivated, or
+    /// release outside the overlay) without committing a draft or moving marks.
+    fn cancel_pointer_drag(&mut self, cx: &mut Context<Self>) {
+        let mode = self.drag_mode;
+        if mode == DragMode::MoveMark {
+            if let Some(orig) = self.mark_drag_original.clone() {
+                for mark in self.doc.marks_mut() {
+                    if mark.id == orig.id {
+                        *mark = orig.clone();
+                        break;
+                    }
+                }
+            }
+        }
+        if matches!(mode, DragMode::MoveSelection | DragMode::Resize(_)) {
+            if let Some(sel) = self.selection_before_drag {
+                self.selection = Some(sel);
+            }
+        } else if mode == DragMode::Select && !self.selection_confirmed {
+            self.selection = self.selection_before_drag;
+        }
+        self.drag_start = None;
+        self.drag_mode = DragMode::None;
+        self.selection_before_drag = None;
+        self.mark_drag_original = None;
+        self.candidate_window = None;
+        self.draft = None;
+        cx.notify();
+    }
+
     /// Crop the composed frame to the selection.
     pub fn export_selection(frame: &CapturedFrame, doc: &Document, sel: (f32, f32, f32, f32)) -> (Vec<u8>, u32, u32) {
         let composed = crate::screenshot::export::compose(frame, doc.marks());
@@ -1011,6 +1041,12 @@ impl Render for OverlayView {
                     if keep { this.doc.push(mark); }
                 }
                 cx.notify();
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _event, _window, cx| {
+                this.cancel_pointer_drag(cx);
+            }))
+            .on_mouse_cancel(cx.listener(|this, _event, _window, cx| {
+                this.cancel_pointer_drag(cx);
             }))
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();

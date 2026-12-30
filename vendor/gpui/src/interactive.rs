@@ -139,6 +139,25 @@ impl InputEvent for MouseUpEvent {
 }
 impl MouseEvent for MouseUpEvent {}
 
+/// A mouse interaction was cancelled by the platform (capture lost, window
+/// deactivated, or a modal cancel). Unlike `MouseUpEvent`, this must not fire
+/// click handlers; views use it only to clear drag/pressed state.
+#[derive(Clone, Debug, Default)]
+pub struct MouseCancelEvent {
+    /// The last known mouse position on the window.
+    pub position: Point<Pixels>,
+    /// The modifiers held when the interaction was cancelled.
+    pub modifiers: Modifiers,
+}
+
+impl Sealed for MouseCancelEvent {}
+impl InputEvent for MouseCancelEvent {
+    fn to_platform_input(self) -> PlatformInput {
+        PlatformInput::MouseCancel(self)
+    }
+}
+impl MouseEvent for MouseCancelEvent {}
+
 /// A click event, generated when a mouse button is pressed and released.
 #[derive(Clone, Debug, Default)]
 pub struct MouseClickEvent {
@@ -557,6 +576,8 @@ pub enum PlatformInput {
     MouseUp(MouseUpEvent),
     /// The mouse was moved.
     MouseMove(MouseMoveEvent),
+    /// The current mouse interaction was cancelled by the platform.
+    MouseCancel(MouseCancelEvent),
     /// The mouse exited the window.
     MouseExited(MouseExitEvent),
     /// The scroll wheel was used.
@@ -574,6 +595,7 @@ impl PlatformInput {
             PlatformInput::MouseDown(event) => Some(event),
             PlatformInput::MouseUp(event) => Some(event),
             PlatformInput::MouseMove(event) => Some(event),
+            PlatformInput::MouseCancel(event) => Some(event),
             PlatformInput::MouseExited(event) => Some(event),
             PlatformInput::ScrollWheel(event) => Some(event),
             PlatformInput::FileDrop(event) => Some(event),
@@ -588,6 +610,7 @@ impl PlatformInput {
             PlatformInput::MouseDown(_) => None,
             PlatformInput::MouseUp(_) => None,
             PlatformInput::MouseMove(_) => None,
+            PlatformInput::MouseCancel(_) => None,
             PlatformInput::MouseExited(_) => None,
             PlatformInput::ScrollWheel(_) => None,
             PlatformInput::FileDrop(_) => None,

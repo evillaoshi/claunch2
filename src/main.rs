@@ -18,7 +18,7 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         platform::log::write(&format!("PANIC: {info}"));
     }));
-    platform::log::write("=== claunch2 0.19.53 starting ===");
+    platform::log::write("=== claunch2 0.19.58 starting ===");
     platform::win::set_app_user_model_id("claunch2");
 
     let Some(instance) = platform::single_instance::attach_or_signal() else {
@@ -149,23 +149,10 @@ fn main() {
                         }
                         let sender = settings_tx.clone();
                         let displays = cx.update(|cx| cx.displays()).ok().unwrap_or_default();
-                        let display_bounds = displays.first().map(|display| display.bounds());
-                        let (w, h, origin) = if let Some(bounds) = display_bounds {
-                            let screen_w = f32::from(bounds.size.width);
-                            let screen_h = f32::from(bounds.size.height);
-                            let w = 560.0_f32.min((screen_w - 40.0).max(480.0));
-                            let h = 430.0_f32.min((screen_h - 80.0).max(380.0));
-                            (
-                                w,
-                                h,
-                                point(
-                                    px(f32::from(bounds.origin.x) + (screen_w - w) / 2.0),
-                                    px(f32::from(bounds.origin.y) + (screen_h - h) / 2.0),
-                                ),
-                            )
-                        } else {
-                            (560.0, 430.0, point(px(160.), px(100.)))
-                        };
+                        let (w, h, x, y, display_id) = platform::win::centered_window_placement(
+                            &displays, 560.0, 430.0, 480.0, 380.0,
+                        );
+                        let origin = point(px(x), px(y));
                         let options = WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(Bounds {
                                 origin,
@@ -183,13 +170,14 @@ fn main() {
                             is_resizable: true,
                             is_minimizable: false,
                             window_background: WindowBackgroundAppearance::Opaque,
+                            display_id,
                             app_id: Some("claunch2".to_string()),
                             ..Default::default()
                         };
                         match cx.open_window(options, move |window, cx| {
-                            let view = cx.new(move |cx| {
+                            let view = cx.new(|cx| {
                                 ui::item_dialog::ItemPropertiesView::new(
-                                    &config, page, index, sender, cx,
+                                    &config, page, index, sender, window, cx,
                                 )
                             });
                             window.activate_window();
@@ -227,19 +215,11 @@ fn main() {
                         let config = crate::config::load_or_create();
                         let sender = settings_tx.clone();
                         let displays = cx.update(|cx| cx.displays()).ok().unwrap_or_default();
-                        let display_bounds = displays.first().map(|display| display.bounds());
-                        let (settings_w, settings_h, settings_origin) =
-                            if let Some(bounds) = display_bounds {
-                                let screen_w = f32::from(bounds.size.width);
-                                let screen_h = f32::from(bounds.size.height);
-                                let w = 960.0_f32.min((screen_w - 40.0).max(780.0));
-                                let h = 640.0_f32.min((screen_h - 80.0).max(520.0));
-                                let x = f32::from(bounds.origin.x) + (screen_w - w) / 2.0;
-                                let y = f32::from(bounds.origin.y) + (screen_h - h) / 2.0;
-                                (w, h, point(px(x), px(y)))
-                            } else {
-                                (960.0, 640.0, point(px(120.), px(80.)))
-                            };
+                        let (settings_w, settings_h, settings_x, settings_y, settings_display_id) =
+                            platform::win::centered_window_placement(
+                                &displays, 960.0, 640.0, 780.0, 520.0,
+                            );
+                        let settings_origin = point(px(settings_x), px(settings_y));
                         let settings_options = WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(Bounds {
                                 origin: settings_origin,
@@ -257,13 +237,14 @@ fn main() {
                             is_resizable: true,
                             is_minimizable: true,
                             window_background: WindowBackgroundAppearance::Opaque,
+                            display_id: settings_display_id,
                             app_id: Some("claunch2".to_string()),
                             ..Default::default()
                         };
 
                         match cx.open_window(settings_options, move |window, cx| {
-                            let view = cx.new(move |cx| {
-                                ui::settings::SettingsView::new(config, item, sender, cx)
+                            let view = cx.new(|cx| {
+                                ui::settings::SettingsView::new(config, item, sender, window, cx)
                             });
                             window.activate_window();
                             window.focus(&view.read(cx).focus_handle(cx));
@@ -339,9 +320,10 @@ fn main() {
                             .or_else(|| {
                                 platform::win::clipboard_fallback_bounds(440.0, clipboard_height)
                             });
-                        if let Some((x, y, w, h)) = placement {
+                        if let Some(placement) = placement {
                             platform::log::write(&format!(
-                                "clipboard: opening near paste target at ({x:.0}, {y:.0}), {w:.0}x{h:.0}"
+                                "clipboard: opening near paste target at ({:.0}, {:.0}), {:.0}x{:.0} scale={:.2}",
+                                placement.x, placement.y, placement.width, placement.height, placement.scale
                             ));
                         } else {
                             platform::log::write("clipboard: no paste target; using default position");
@@ -355,9 +337,15 @@ fn main() {
                                 .ok()
                                 .flatten();
                             if let Some(hwnd_bits) = hwnd_bits {
-                                if let Some((x, y, w, h)) = placement {
+                                if let Some(placement) = placement {
                                     platform::win::place_clipboard_at_hwnd(
-                                        hwnd_bits, x, y, w, h, false,
+                                        hwnd_bits,
+                                        placement.x,
+                                        placement.y,
+                                        placement.width,
+                                        placement.height,
+                                        false,
+                                        placement.scale,
                                     );
                                 }
                                 let _ = active.update(cx, |view, window, cx| {
@@ -375,13 +363,16 @@ fn main() {
                             platform::clipboard::load_entries(config.clipboard_max_entries);
                         let theme = crate::theme::by_id(&config.theme);
                         let displays = cx.update(|cx| cx.displays()).ok().unwrap_or_default();
-                        let display_bounds = displays.first().map(|display| display.bounds());
-                        let display_id = placement.and_then(|(x, y, _, _)| {
-                            platform::win::display_for_point(&displays, x, y)
+                        let display_id = placement.and_then(|placement| {
+                            platform::win::display_for_physical_point(
+                                &displays,
+                                placement.anchor_x as f32,
+                                placement.anchor_y as f32,
+                            )
                         });
-                        let (w, h, origin) = if let Some((x, y, w, h)) = placement {
-                            (w, h, point(px(x), px(y)))
-                        } else if let Some(bounds) = display_bounds {
+                        let (w, h, origin) = if let Some(placement) = placement {
+                            (placement.width, placement.height, point(px(placement.x), px(placement.y)))
+                        } else if let Some(bounds) = displays.first().map(|display| display.bounds()) {
                             let screen_w = f32::from(bounds.size.width);
                             let screen_h = f32::from(bounds.size.height);
                             let width = 440.0_f32.min(screen_w - 32.0).max(320.0);
@@ -418,7 +409,9 @@ fn main() {
                             app_id: Some("claunch2".to_string()),
                             ..Default::default()
                         };
-                        let show_bounds = placement.unwrap_or((f32::from(origin.x), f32::from(origin.y), w, h));
+                        let show_bounds = placement
+                            .map(|p| (p.x, p.y, p.width, p.height, p.scale))
+                            .unwrap_or((f32::from(origin.x), f32::from(origin.y), w, h, 0.0));
                         match cx.open_window(options, move |window, cx| {
                             let view = cx.new(|cx| {
                                 ui::clipboard::ClipboardView::new(
@@ -427,6 +420,7 @@ fn main() {
                                     config.clipboard_item_font_size,
                                     config.clipboard_sensitive_mask,
                                     theme,
+                                    window,
                                     cx,
                                 )
                             });
@@ -455,6 +449,7 @@ fn main() {
                                         show_bounds.1,
                                         show_bounds.2,
                                         show_bounds.3,
+                                        show_bounds.4,
                                     );
                                     let _ = handle.update(cx, |view, window, cx| {
                                         window.refresh();

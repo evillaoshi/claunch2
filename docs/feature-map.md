@@ -271,3 +271,15 @@ src/
 - **v0.19.52**：剪贴板历史增强（CopyBox 借鉴）。P0：线程本地 clipboard owner HWND+退避重试；内部写入抑制（截图复制/历史写回不污染历史）；文件条目 CF_HDROP 写入与三种粘贴模式；4MiB 文本上限/GlobalSize 校验/占位符清洗/Copy as path 升级文件条目；粘贴焦点保护（外部前台不抢焦点）、SendInput 分阶段 Ctrl+V、修饰键清理、UIPI 提示、串行粘贴锁；面板键盘导航（↑↓/Enter/Shift+Enter/1-9/Alt+1-9/Del/Ctrl+Z/F2/Esc）、删除撤销、点击外部收起、Win+V 切换；SQLite 共享连接 WAL/busy_timeout/schema 迁移/SHA-256 去重/置顶保护/persist=false 纯内存；暂停捕获、密码管理器与自定义进程黑名单。P1.4：编辑备注、右键菜单、置顶。P1.6：敏感信息遮罩与阅后即焚倒计时。配置版本 13。
 
 - **v0.19.53**：修复设置页剪贴板 tab 窄窗口按钮过宽/文字不居中问题。`pill()` 改为 `min_h(26)+py(3)+max_w_full+text_center` 可随宽度收缩换行；剪贴板页「文件条目粘贴方式」「清空剪贴板历史」与截图页「重新映射」按钮包进 `flex_wrap` 行避免在 flex column 中被拉伸满宽；`settings-content` 改为 `flex_col + min_w(0) + overflow_x_hidden`；`check_row/switch_row/numeric_combo` 文本允许收缩换行（`min_w(0)`、`flex_1`、`min_h`），窄窗口不再横向溢出/文字偏位。
+
+
+- **v0.19.54**：交互鲁棒性 + 多屏/DPI + IME + 焦点/层级修复（smooth 参考，独立实现）。GPUI Windows 后端新增鼠标交互取消事件 `MouseCancelEvent`/`on_mouse_cancel`：处理 `WM_CAPTURECHANGED`、`WM_CANCELMODE`、`WM_ACTIVATE(WA_INACTIVE)`，按按键位图管理捕获，仅在全部按键松开时 `ReleaseCapture`；清除 active drag / pending_mouse_down / clicked_state，避免失焦或捕获被抢后拖拽卡住、误点击。飞窗标题栏与钉图标题栏改用 `WindowControlArea::Drag` 原生 hit-test（`WM_NCHITTEST -> HTCAPTION`），移除异步 `PostMessage(WM_NCLBUTTONDOWN)`；截图选区/标注移动/OCR 选区/设置树/飞窗拖拽支持窗口外松手与取消清理，overlay 取消时恢复移动前标注/选区、丢弃草稿。统一多屏/DPI 几何：`MonitorGeometry`/`monitor_geometry_for_point|window`/`centered_window_placement`/`display_for_physical_point`，剪贴板/设置/属性框按目标/光标所在显示器与 DPI 定位，剪贴板移除 120ms 延迟纠正线程。全屏截图 overlay/飞窗/剪贴板设置 `NonRudeHWND`。GPUI Windows 实现 IME `update_ime_position`，候选窗使用 `CFS_EXCLUDE` 并随输入框 caret 更新；`TextInput` 在聚焦、选区/文本/标记变化时调用 `invalidate_character_coordinates`。新增 `docs/build.md` 说明 MSVC ABI 与 MinGW 差异。
+
+
+- **v0.19.55**：Win11 原生外观 Phase B（材质 + 系统主题）。新增 `theme::{ShellMode, SystemAppearance, ShellBackdrop, UiTokens}`：浅/深/高对比三套 UI token 与系统外观检测（含 `SPI_GETHIGHCONTRAST` + UISettings）；`platform::win::apply_window_chrome` 统一设置 Win11 圆角、DWM 系统背景（Mica Alt 设置/属性框，Acrylic Transient 飞窗/剪贴板，高对比度回退纯色并加高对比描边）、扩展帧至客户区、深色标题栏与边框/文本颜色、NonRudeHWND。`settings`/`clipboard`/`flyout`/`item_dialog` 订阅 `observe_window_appearance` 并随系统深浅色刷新；设置页与属性框控件全面改用动态 token 并统一 `Segoe UI Variable` 字体；根容器采用半透明背景让系统材质透出；飞窗与钉图统一应用窗口壳。
+
+
+- **v0.19.56**：修复 v0.19.55 设置/属性/剪贴板窗口整页不可点击的回归。`apply_window_chrome` 不再调用 `DwmExtendFrameIntoClientArea(-1)` 和 `DWMWA_USE_HOSTBACKDROPBRUSH`：GPUI 带系统标题栏的窗口在 `WM_NCHITTEST` 里对非客户区直接走 DefWindowProcW，扩展帧会把整个客户区判为非客户区（HTCAPTION），导致点击/控件全部失效并变成拖动窗口。改为仅设置 `DWMWA_SYSTEMBACKDROP_TYPE`（Mica/Acrylic）+ 圆角/深色/边框/标题栏配色，保持客户区 `HTCLIENT` 命中测试。
+
+
+- **v0.19.57**：回滚实验性材质与拖拽改动，恢复已验证行为。v0.19.54 将飞窗/钉图拖拽改为 `WindowControlArea::Drag`，但本仓库 vendored GPUI 的 `WM_NCHITTEST` 回调用上一帧缓存的 `mouse_hit_test`，导致拖拽命中不稳/无法拖动；v0.19.55 的 DWM 扩展帧与 host backdrop 又使带系统标题栏的设置/属性/剪贴板窗口整页不可点击。v0.19.57 恢复 `begin_window_drag` (`PostMessage WM_NCLBUTTONDOWN HTCAPTION`)、`is_movable=false`、不透明根背景；`apply_window_chrome` 仅保留安全的圆角/深色/边框属性，不再触碰 DWM 背景或命中测试；保留 v0.19.54 的输入捕获取消、多屏/DPI、IME、NonRudeHWND 修复与动态主题 token。

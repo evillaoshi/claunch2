@@ -6,7 +6,7 @@ use gpui::{
     App, Bounds, Context, Div, ElementId, Entity, FocusHandle, Focusable, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString, Stateful,
     Window, div,
-    prelude::*, px, rgb,
+    prelude::*, px, rgb, rgba,
 };
 
 use crate::config::{self, AppConfig, ItemConfig, PageConfig};
@@ -15,17 +15,38 @@ use crate::platform::monitor::MonitorEvent;
 use crate::ui::text_input::TextInput;
 use crate::ui::tile_height;
 
-// Win11 light palette, matching the panel's existing colours.
+// Win11 palette: light values retained for readability; dark/high-contrast
+// values follow the Windows system appearance on the settings window.
+#[allow(dead_code)]
 const BG: u32 = 0xF3F3F3;
+#[allow(dead_code)]
 const CARD: u32 = 0xFFFFFF;
+#[allow(dead_code)]
 const SIDEBAR: u32 = 0xF8F8F8;
+#[allow(dead_code)]
 const BORDER: u32 = 0xE2E2E2;
+#[allow(dead_code)]
 const TEXT: u32 = 0x1B1B1B;
+#[allow(dead_code)]
 const MUTED: u32 = 0x616161;
+#[allow(dead_code)]
 const ACCENT: u32 = 0x005FB8;
+#[allow(dead_code)]
 const ACCENT_LIGHT: u32 = 0xE8F1FB;
+#[allow(dead_code)]
 const HOVER: u32 = 0xEDEDED;
+#[allow(dead_code)]
 const DANGER: u32 = 0xC42B1C;
+const BG_DARK: u32 = 0x202020;
+const CARD_DARK: u32 = 0x2B2B2B;
+const SIDEBAR_DARK: u32 = 0x252525;
+const BORDER_DARK: u32 = 0x3B3B3B;
+const TEXT_DARK: u32 = 0xF3F3F3;
+const MUTED_DARK: u32 = 0xA6A6A6;
+const ACCENT_DARK: u32 = 0x60CDFF;
+const ACCENT_LIGHT_DARK: u32 = 0x2B3D4A;
+const HOVER_DARK: u32 = 0x333333;
+const DANGER_DARK: u32 = 0xFF6B5C;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
@@ -341,13 +362,21 @@ pub struct SettingsView {
     tree_drop: Option<(usize, Option<usize>)>,
     /// Measured tree row geometry so drops can be resolved from the cursor.
     tree_rows: Rc<RefCell<Vec<TreeRow>>>,
+    /// Cached system appearance for DWM chrome and theme tokens.
+    system_appearance: crate::theme::SystemAppearance,
+    _appearance_sub: gpui::Subscription,
 }
 
 impl SettingsView {
+    fn tokens(&self) -> crate::theme::UiTokens {
+        crate::theme::ui_tokens(self.system_appearance)
+    }
+
     pub fn new(
         config: AppConfig,
         initial_item: Option<(usize, usize)>,
         sender: async_channel::Sender<MonitorEvent>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let first_page_name = config
@@ -388,6 +417,11 @@ impl SettingsView {
             )
         });
 
+        let system_appearance = platform::win::system_appearance();
+        let _appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+            this.system_appearance = platform::win::system_appearance();
+                        cx.notify();
+        });
         let mut view = Self {
             config,
             tab: SettingsTab::Pages,
@@ -416,8 +450,10 @@ impl SettingsView {
             drag_group: None,
             tree_drop: None,
             tree_rows: Rc::new(RefCell::new(Vec::new())),
+            system_appearance,
+            _appearance_sub,
         };
-        view.sync_numeric_inputs(cx);
+                view.sync_numeric_inputs(cx);
         if let Some((page, index)) = initial_item
             && page < view.config.pages.len()
             && index < view.config.pages[page].items.len()
@@ -1271,6 +1307,12 @@ impl SettingsView {
     }
 
     fn numeric_combo(&self, field: StepperField, cx: &mut Context<Self>) -> gpui::AnyElement {
+    let t = self.tokens();
+    let (bg, sidebar_bg, border, text, muted, accent, accent_light, hover, danger, card_bg) =
+        (t.bg, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover, t.danger, t.card);
+
+    let t = crate::theme::ui_tokens(platform::win::system_appearance());
+    let (bg, card_bg, sidebar, border, text, muted, accent, accent_light, hover) = (t.bg, t.card, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover);
         let input = self
             .numeric_inputs
             .get(&field)
@@ -1345,6 +1387,12 @@ impl SettingsView {
     }
 
     fn render_numeric_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    let t = self.tokens();
+    let (bg, sidebar_bg, border, text, muted, accent, accent_light, hover, danger, card_bg) =
+        (t.bg, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover, t.danger, t.card);
+
+    let t = crate::theme::ui_tokens(platform::win::system_appearance());
+    let (bg, card_bg, sidebar, border, text, muted, accent, accent_light, hover) = (t.bg, t.card, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover);
         let field = self.open_numeric_combo?;
         let bounds = self
             .numeric_combo_bounds
@@ -1409,6 +1457,8 @@ fn measure_row(
     item: Option<usize>,
     sink: Rc<RefCell<Vec<TreeRow>>>,
 ) -> gpui::AnyElement {
+    let t = crate::theme::ui_tokens(platform::win::system_appearance());
+    let (bg, card_bg, sidebar, border, text, muted, accent, accent_light, hover) = (t.bg, t.card, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover);
     // `on_children_prepainted` only exists on plain `Div`, so wrap the
     // interactive row: the single child's bounds are the row's bounds.
     div()
@@ -1535,15 +1585,17 @@ fn resolve_group_drop(
 }
 
 fn card() -> Div {
+    let t = crate::theme::ui_tokens(platform::win::system_appearance());
+    let (card_bg, border) = (t.card, t.border);
     div()
         .w_full()
         .min_w(px(0.))
         .max_w_full()
         .flex()
         .flex_col()
-        .bg(rgb(CARD))
+        .bg(rgb(card_bg))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(border))
         .rounded(px(8.))
         .p(px(10.))
 }
@@ -1554,6 +1606,9 @@ fn pill(
     primary: bool,
 ) -> Stateful<Div> {
     let text: SharedString = text.into();
+    let t = crate::theme::ui_tokens(platform::win::system_appearance());
+    let (card_bg, border, accent, text_col, hover) = (t.card, t.border, t.accent, t.text, t.hover);
+    let accent_pressed = if t.accent == 0x60CDFF { 0x4AB5E8 } else { 0x0A6CCB };
     div()
         .id(id)
         .min_h(px(26.))
@@ -1566,34 +1621,39 @@ fn pill(
         .text_center()
         .rounded(px(4.))
         .border_1()
-        .border_color(rgb(if primary { ACCENT } else { BORDER }))
-        .bg(rgb(if primary { ACCENT } else { CARD }))
+        .border_color(rgb(if primary { accent } else { border }))
+        .bg(rgb(if primary { accent } else { card_bg }))
         .text_size(px(11.))
-        .text_color(rgb(if primary { 0xFFFFFF } else { TEXT }))
+        .text_color(rgb(if primary { 0xFFFFFF } else { text_col }))
         .cursor_pointer()
-        .hover(move |style| style.bg(rgb(if primary { 0x0A6CCB } else { HOVER })))
+        .hover(move |style| style.bg(rgb(if primary { accent_pressed } else { hover })))
         .child(text)
 }
 
 fn section_title(title: &'static str) -> Div {
+    let t = crate::theme::ui_tokens(platform::win::system_appearance());
+    let (bg, card_bg, sidebar, border, text, muted, accent, accent_light, hover) = (t.bg, t.card, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover);
     div()
         .text_size(px(15.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgb(TEXT))
+        .text_color(rgb(text))
         .child(title)
 }
 
 fn hint(text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
+    let muted = crate::theme::ui_tokens(platform::win::system_appearance()).muted;
     div()
         .min_w(px(0.))
         .text_size(px(11.))
         .line_height(px(17.))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(muted))
         .child(text)
 }
 
 fn field(label: &'static str, input: Entity<TextInput>) -> Div {
+    let t = crate::theme::ui_tokens(platform::win::system_appearance());
+    let (text, muted) = (t.text, t.muted);
     div()
         .flex()
         .flex_col()
@@ -1602,7 +1662,7 @@ fn field(label: &'static str, input: Entity<TextInput>) -> Div {
         .child(
             div()
                 .text_size(px(11.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(muted))
                 .child(label),
         )
         .child(input)
@@ -1614,6 +1674,8 @@ fn check_row(
     checked: bool,
 ) -> Stateful<Div> {
     let text: SharedString = text.into();
+    let t = crate::theme::ui_tokens(platform::win::system_appearance());
+    let (text_color, hover, accent, card_bg) = (t.text, t.hover, t.accent, t.card);
     div()
         .id(id)
         .min_h(px(32.))
@@ -1624,14 +1686,14 @@ fn check_row(
         .gap(px(6.))
         .rounded(px(4.))
         .cursor_pointer()
-        .hover(|style| style.bg(rgb(HOVER)))
+        .hover(|style| style.bg(rgb(hover)))
         .child(
             div()
                 .size(px(16.))
                 .rounded(px(3.))
                 .border_1()
-                .border_color(rgb(if checked { ACCENT } else { 0x8A8A8A }))
-                .bg(rgb(if checked { ACCENT } else { CARD }))
+                .border_color(rgb(if checked { accent } else { 0x8A8A8A }))
+                .bg(rgb(if checked { accent } else { card_bg }))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1644,7 +1706,7 @@ fn check_row(
                 .flex_1()
                 .min_w(px(0.))
                 .text_size(px(12.))
-                .text_color(rgb(TEXT))
+                .text_color(rgb(text_color))
                 .child(text),
         )
 }
@@ -1655,6 +1717,8 @@ fn switch_row(
     checked: bool,
 ) -> Stateful<Div> {
     let text: SharedString = text.into();
+    let t = crate::theme::ui_tokens(platform::win::system_appearance());
+    let (text_color, hover, accent) = (t.text, t.hover, t.accent);
     div()
         .id(id)
         .min_h(px(32.))
@@ -1665,13 +1729,13 @@ fn switch_row(
         .gap(px(8.))
         .rounded(px(4.))
         .cursor_pointer()
-        .hover(|style| style.bg(rgb(HOVER)))
+        .hover(|style| style.bg(rgb(hover)))
         .child(
             div()
                 .flex_1()
                 .min_w(px(0.))
                 .text_size(px(12.))
-                .text_color(rgb(TEXT))
+                .text_color(rgb(text_color))
                 .child(text),
         )
         .child(
@@ -1680,7 +1744,7 @@ fn switch_row(
                 .w(px(40.))
                 .h(px(22.))
                 .rounded(px(11.))
-                .bg(rgb(if checked { ACCENT } else { 0x9AA0A6 }))
+                .bg(rgb(if checked { accent } else { 0x9AA0A6 }))
                 .flex()
                 .items_center()
                 .when(checked, |d| d.justify_end())
@@ -1732,13 +1796,25 @@ impl Render for SettingsView {
         let numeric_menu = self.render_numeric_menu(cx);
 
 
-        let status_color = if self.status_error { DANGER } else { MUTED };
+        let t = self.tokens();
+        let bg = t.bg;
+        let card_bg = t.card;
+        let sidebar_bg = t.sidebar;
+        let border = t.border;
+        let text = t.text;
+        let muted = t.muted;
+        let accent = t.accent;
+        let accent_light = t.accent_light;
+        let hover = t.hover;
+        let danger = t.danger;
+        let status_color = if self.status_error { danger } else { muted };
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(BG))
-            .font_family("Microsoft YaHei UI")
+            .bg(rgb(bg))
+            .text_color(rgb(text))
+            .font_family("Segoe UI Variable")
             .track_focus(&self.focus_handle)
             .on_mouse_down(
                 MouseButton::Left,
@@ -1753,6 +1829,13 @@ impl Render for SettingsView {
                     }
                 }),
             )
+            .on_mouse_cancel(cx.listener(|this, _event, window, cx| {
+                cx.stop_active_drag(window);
+                this.drag_item = None;
+                this.drag_group = None;
+                this.tree_drop = None;
+                cx.notify();
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.capturing_hotkey {
                     let key = event.keystroke.key.as_str();
@@ -1800,7 +1883,7 @@ impl Render for SettingsView {
                     .items_center()
                     .gap(px(8.))
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(border))
                     .child(
                         div()
                             .flex()
@@ -1810,13 +1893,13 @@ impl Render for SettingsView {
                                 div()
                                     .text_size(px(16.))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT))
+                                    .text_color(rgb(text))
                                     .child("claunch2 选项"),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(muted))
                                     .child("分组、程序、外观与窗口行为；保存后立即刷新面板"),
                             ),
                     )
@@ -1824,8 +1907,8 @@ impl Render for SettingsView {
                     .child(
                         div()
                             .text_size(px(11.))
-                            .text_color(rgb(MUTED))
-                            .child("v0.19.53"),
+                            .text_color(rgb(muted))
+                            .child("v0.19.58"),
                     ),
             )
             .child(
@@ -1856,7 +1939,7 @@ impl Render for SettingsView {
                     .items_center()
                     .gap(px(6.))
                     .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(border))
                     .child(
                         div()
                             .flex_1()
@@ -1918,6 +2001,12 @@ fn sidebar_width() -> f32 {
 
 impl SettingsView {
     fn render_sidebar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    let t = self.tokens();
+    let (bg, sidebar_bg, border, text, muted, accent, accent_light, hover, danger, card_bg) =
+        (t.bg, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover, t.danger, t.card);
+
+    let t = crate::theme::ui_tokens(platform::win::system_appearance());
+    let (bg, card_bg, sidebar, border, text, muted, accent, accent_light, hover) = (t.bg, t.card, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover);
         // No section heading: the list is self-explanatory. The column is only
         // as wide as the longest category name needs.
         let mut column = div()
@@ -1927,9 +2016,9 @@ impl SettingsView {
             .h_full()
             .flex()
             .flex_col()
-            .bg(rgb(SIDEBAR))
+            .bg(rgb(sidebar))
             .border_r_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(border))
             .py(px(8.))
             .overflow_y_scroll();
 
@@ -1945,20 +2034,20 @@ impl SettingsView {
                     .items_center()
                     .gap(px(6.))
                     .rounded(px(4.))
-                    .bg(rgb(if active { ACCENT_LIGHT } else { SIDEBAR }))
+                    .bg(rgb(if active { accent_light } else { sidebar }))
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(HOVER)))
+                    .hover(|style| style.bg(rgb(hover)))
                     .child(
                         div()
                             .w(px(3.))
                             .h(px(15.))
                             .rounded(px(2.))
-                            .bg(rgb(if active { ACCENT } else { SIDEBAR })),
+                            .bg(rgb(if active { accent } else { sidebar })),
                     )
                     .child(
                         div()
                             .text_size(px(12.))
-                            .text_color(rgb(if active { ACCENT } else { TEXT }))
+                            .text_color(rgb(if active { accent } else { text }))
                             .child(tab.label()),
                     )
                     .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -1980,6 +2069,7 @@ impl SettingsView {
         target: BrowseTarget,
         cx: &mut Context<Self>,
     ) -> Div {
+        let muted = crate::theme::ui_tokens(platform::win::system_appearance()).muted;
         div()
             .flex()
             .flex_col()
@@ -1988,7 +2078,7 @@ impl SettingsView {
             .child(
                 div()
                     .text_size(px(11.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(muted))
                     .child(label),
             )
             .child(
@@ -2018,6 +2108,10 @@ impl SettingsView {
     }
 
     fn render_clipboard(&self, cx: &mut Context<Self>) -> Div {
+    let t = self.tokens();
+    let (bg, sidebar_bg, border, text, muted, accent, accent_light, hover, danger, card_bg) =
+        (t.bg, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover, t.danger, t.card);
+
         let db_path = platform::clipboard::db_path_for_ui();
         card()
             .gap(px(3.))
@@ -2137,7 +2231,7 @@ impl SettingsView {
                     .gap(px(6.))
                     .child(
                         pill("clipboard-clear", "清空剪贴板历史", false)
-                            .text_color(rgb(DANGER))
+                            .text_color(rgb(danger))
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 platform::clipboard::clear();
                                 this.set_status("剪贴板历史已清空", false, cx);
@@ -2147,6 +2241,10 @@ impl SettingsView {
     }
 
     fn render_screenshot(&self, cx: &mut Context<Self>) -> Div {
+    let t = self.tokens();
+    let (bg, sidebar_bg, border, text, muted, accent, accent_light, hover, danger, card_bg) =
+        (t.bg, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover, t.danger, t.card);
+
         card()
             .gap(px(3.))
             .child(switch_row(
@@ -2214,6 +2312,10 @@ impl SettingsView {
     }
 
     fn render_clicks(&self, cx: &mut Context<Self>) -> Div {
+    let t = self.tokens();
+    let (bg, sidebar_bg, border, text, muted, accent, accent_light, hover, danger, card_bg) =
+        (t.bg, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover, t.danger, t.card);
+
         card()
             .gap(px(3.))
             .child(section_title("点击功能"))
@@ -2266,6 +2368,10 @@ impl SettingsView {
     }
 
     fn render_edges(&self, cx: &mut Context<Self>) -> Div {
+    let t = self.tokens();
+    let (bg, sidebar_bg, border, text, muted, accent, accent_light, hover, danger, card_bg) =
+        (t.bg, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover, t.danger, t.card);
+
         card()
             .gap(px(3.))
             .child(section_title("屏幕边缘"))
@@ -2308,6 +2414,10 @@ impl SettingsView {
     }
 
     fn render_display(&self, cx: &mut Context<Self>) -> Div {
+    let t = self.tokens();
+    let (bg, sidebar_bg, border, text, muted, accent, accent_light, hover, danger, card_bg) =
+        (t.bg, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover, t.danger, t.card);
+
         let width = self.config.cols.max(1) as f32 * 48.0 + 3.0;
         let icon = self.config.icon_size.clamp(16, 48) as f32;
         let label = self.config.label_size.clamp(8, 18) as f32;
@@ -2348,6 +2458,10 @@ impl SettingsView {
     }
 
     fn render_appearance(&self, cx: &mut Context<Self>) -> Div {
+    let t = self.tokens();
+    let (bg, sidebar_bg, border, text, muted, accent, accent_light, hover, danger, card_bg) =
+        (t.bg, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover, t.danger, t.card);
+
         let current = self.config.theme.clone();
         let selected_theme = crate::theme::by_id(&current);
         let mut light = div().flex().flex_wrap().gap(px(3.));
@@ -2365,10 +2479,10 @@ impl SettingsView {
                 .gap(px(3.))
                 .rounded(px(6.))
                 .border_1()
-                .border_color(rgb(if selected { ACCENT } else { BORDER }))
-                .bg(rgb(if selected { ACCENT_LIGHT } else { CARD }))
+                .border_color(rgb(if selected { accent } else { border }))
+                .bg(rgb(if selected { accent_light } else { card_bg }))
                 .cursor_pointer()
-                .hover(move |style| style.bg(rgb(if selected { ACCENT_LIGHT } else { HOVER })))
+                .hover(move |style| style.bg(rgb(if selected { accent_light } else { hover })))
                 .child(
                     div()
                         .w(px(42.))
@@ -2392,13 +2506,13 @@ impl SettingsView {
                         .child(
                             div()
                                 .text_size(px(12.))
-                                .text_color(rgb(TEXT))
+                                .text_color(rgb(text))
                                 .child(t.name),
                         )
                         .child(
                             div()
                                 .text_size(px(10.))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(muted))
                                 .child(if t.dark { "深色" } else { "浅色" }),
                         ),
                 )
@@ -2518,6 +2632,10 @@ impl SettingsView {
     }
 
     fn render_pages(&self, cx: &mut Context<Self>) -> Div {
+    let t = self.tokens();
+    let (bg, sidebar_bg, border, text, muted, accent, accent_light, hover, danger, card_bg) =
+        (t.bg, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover, t.danger, t.card);
+
         let pages = self.config.pages.clone();
         let selected_page = self.selected_page.min(pages.len().saturating_sub(1));
         let page = pages.get(selected_page).cloned();
@@ -2611,16 +2729,16 @@ impl SettingsView {
                 .gap(px(4.))
                 .rounded(px(4.))
                 .bg(rgb(if is_drop_target {
-                    ACCENT_LIGHT
+                    accent_light
                 } else if active_page && !group_dragging {
-                    ACCENT_LIGHT
+                    accent_light
                 } else {
-                    CARD
+                    card_bg
                 }))
                 .cursor_pointer()
-                .hover(|style| style.bg(rgb(HOVER)));
+                .hover(|style| style.bg(rgb(hover)));
             if is_drop_target {
-                group_row = group_row.border_1().border_color(rgb(ACCENT));
+                group_row = group_row.border_1().border_color(rgb(accent));
             }
             if self.drag_group == Some(page_index) {
                 group_row = group_row.opacity(0.5);
@@ -2631,7 +2749,7 @@ impl SettingsView {
                         .w(px(12.))
                         .flex_shrink_0()
                         .text_size(px(10.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(muted))
                         .child(if group_dragging {
                             "≡"
                         } else if expanded {
@@ -2646,14 +2764,14 @@ impl SettingsView {
                         .min_w(px(0.))
                         .truncate()
                         .text_size(px(12.))
-                        .text_color(rgb(if active_page { ACCENT } else { TEXT }))
+                        .text_color(rgb(if active_page { accent } else { text }))
                         .child(SharedString::from(page_name)),
                 )
                 .child(
                     div()
                         .flex_shrink_0()
                         .text_size(px(9.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(muted))
                         .child(SharedString::from(format!("{active_count}"))),
                 )
                 .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -2679,9 +2797,9 @@ impl SettingsView {
                         cx.new(|_| TreeDragPreview {
                             label: name,
                             position,
-                            accent: ACCENT,
-                            text: TEXT,
-                            card: CARD,
+                            accent: accent,
+                            text: text,
+                            card: card_bg,
                         })
                     },
                 );
@@ -2691,7 +2809,7 @@ impl SettingsView {
             if let Some((slot_page, None)) = drop_slot
                 && slot_page == page_index
             {
-                row_specs.push(insertion_bar(ACCENT).into_any_element());
+                row_specs.push(insertion_bar(accent).into_any_element());
             }
 
             if expanded {
@@ -2714,7 +2832,7 @@ impl SettingsView {
                         && slot_page == page_index
                         && slot_item == item_index
                     {
-                        row_specs.push(insertion_bar(ACCENT).into_any_element());
+                        row_specs.push(insertion_bar(accent).into_any_element());
                     }
                     let mut item_row = div()
                         .id(SharedString::from(format!(
@@ -2728,9 +2846,9 @@ impl SettingsView {
                         .justify_center()
                         .gap(px(1.))
                         .rounded(px(4.))
-                        .bg(rgb(if active_item { ACCENT_LIGHT } else { CARD }))
+                        .bg(rgb(if active_item { accent_light } else { card_bg }))
                         .cursor_pointer()
-                        .hover(|style| style.bg(rgb(HOVER)));
+                        .hover(|style| style.bg(rgb(hover)));
                     if is_dragged {
                         item_row = item_row.opacity(0.5);
                     }
@@ -2741,7 +2859,7 @@ impl SettingsView {
                                 .max_w_full()
                                 .truncate()
                                 .text_size(px(11.))
-                                .text_color(rgb(if active_item { ACCENT } else { TEXT }))
+                                .text_color(rgb(if active_item { accent } else { text }))
                                 .child(SharedString::from(item_cfg.label.clone())),
                         )
                         .child(
@@ -2750,7 +2868,7 @@ impl SettingsView {
                                 .max_w_full()
                                 .truncate()
                                 .text_size(px(9.))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(muted))
                                 .child(SharedString::from(if item_cfg.command.is_empty() {
                                     "（未设置命令）".to_string()
                                 } else {
@@ -2782,9 +2900,9 @@ impl SettingsView {
                                 cx.new(|_| TreeDragPreview {
                                     label,
                                     position,
-                                    accent: ACCENT,
-                                    text: TEXT,
-                                    card: CARD,
+                                    accent: accent,
+                                    text: text,
+                                    card: card_bg,
                                 })
                             },
                         );
@@ -2801,7 +2919,7 @@ impl SettingsView {
                             .h(px(20.))
                             .pl(px(24.))
                             .text_size(px(10.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(muted))
                             .child("（空分组）")
                             .into_any_element(),
                     );
@@ -2811,7 +2929,7 @@ impl SettingsView {
                     && slot_page == page_index
                     && slot_item > last_visible
                 {
-                    row_specs.push(insertion_bar(ACCENT).into_any_element());
+                    row_specs.push(insertion_bar(accent).into_any_element());
                 }
             }
         }
@@ -2822,7 +2940,7 @@ impl SettingsView {
 
         // Trailing insertion slot for "drop after the last group".
         if drop_slot.is_some_and(|(slot, item)| item.is_none() && slot >= pages.len()) {
-            tree = tree.child(insertion_bar(ACCENT));
+            tree = tree.child(insertion_bar(accent));
         }
 
         // Empty area below the tree: right click creates a group.
@@ -3032,7 +3150,7 @@ impl SettingsView {
                 .child(
                     div()
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(muted))
                         .child("从左侧分组/程序树选择一个程序，或右键分组新建程序。"),
                 )
         };
@@ -3056,6 +3174,10 @@ impl SettingsView {
     }
 
     fn render_other(&self, cx: &mut Context<Self>) -> Div {
+    let t = self.tokens();
+    let (bg, sidebar_bg, border, text, muted, accent, accent_light, hover, danger, card_bg) =
+        (t.bg, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover, t.danger, t.card);
+
         let config_path = config::config_path().display().to_string();
         let log_path = platform::log::log_path().display().to_string();
         card()
@@ -3072,9 +3194,9 @@ impl SettingsView {
                     .rounded(px(4.))
                     .bg(rgb(0xF7F7F7))
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(border))
                     .text_size(px(11.))
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(text))
                     .child(SharedString::from(config_path)),
             )
             .child(div().h(px(3.)))
@@ -3116,7 +3238,7 @@ impl SettingsView {
             )
             .child(div().h(px(3.)))
             .child(section_title("关于"))
-            .child(info_row("程序", "claunch2 v0.19.53"))
+            .child(info_row("程序", "claunch2 v0.19.58"))
             .child(info_row("参考", "CLaunch 4.2.6.0 (Pyonkichi)"))
             .child(info_row("UI", "Rust + GPUI / DirectComposition"))
             .child(info_row("日志", log_path))
@@ -3127,6 +3249,10 @@ impl SettingsView {
     }
 
     fn render_placeholder(&self, tab: SettingsTab) -> Div {
+    let t = self.tokens();
+    let (bg, sidebar_bg, border, text, muted, accent, accent_light, hover, danger, card_bg) =
+        (t.bg, t.sidebar, t.border, t.text, t.muted, t.accent, t.accent_light, t.hover, t.danger, t.card);
+
         card()
             .gap(px(3.))
             .child(section_title(tab.label()))
@@ -3155,6 +3281,8 @@ impl SettingsView {
 }
 
 fn info_row(label: &'static str, value: impl Into<SharedString>) -> Div {
+    let t = crate::theme::ui_tokens(platform::win::system_appearance());
+    let (text, muted) = (t.text, t.muted);
     let value: SharedString = value.into();
     div()
         .h(px(26.))
@@ -3167,14 +3295,14 @@ fn info_row(label: &'static str, value: impl Into<SharedString>) -> Div {
         .child(
             div()
                 .text_size(px(11.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(muted))
                 .child(label),
         )
         .child(
             div()
                 .truncate()
                 .text_size(px(11.))
-                .text_color(rgb(TEXT))
+                .text_color(rgb(text))
                 .child(value),
         )
 }
