@@ -18,7 +18,7 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         platform::log::write(&format!("PANIC: {info}"));
     }));
-    platform::log::write("=== claunch2 0.19.49 starting ===");
+    platform::log::write("=== claunch2 0.19.53 starting ===");
     platform::win::set_app_user_model_id("claunch2");
 
     let Some(instance) = platform::single_instance::attach_or_signal() else {
@@ -29,11 +29,7 @@ fn main() {
     let open_settings_on_start = std::env::args().any(|arg| arg == "--settings");
     let capture_on_start = std::env::args().any(|arg| arg == "--capture");
     let boot_config = config::load_or_create();
-    platform::clipboard::configure(
-        boot_config.clipboard_enabled,
-        boot_config.clipboard_persist,
-        boot_config.clipboard_max_entries,
-    );
+    platform::clipboard::configure(&boot_config);
     let (clip_tx, clip_rx) = async_channel::unbounded::<platform::clipboard::ClipboardEvent>();
     platform::clipboard::spawn(clip_tx);
 
@@ -123,11 +119,7 @@ fn main() {
                     platform::monitor::MonitorEvent::ReloadConfig => {
                         platform::log::write("activation event: ReloadConfig");
                         let config = crate::config::load_or_create();
-                        platform::clipboard::configure(
-                            config.clipboard_enabled,
-                            config.clipboard_persist,
-                            config.clipboard_max_entries,
-                        );
+                        platform::clipboard::configure(&config);
                         let _ = handle.update(cx, |view, window, cx| {
                             view.apply_config(config, window, cx);
                         });
@@ -315,6 +307,14 @@ fn main() {
                             });
                         }
                     }
+                    platform::clipboard::ClipboardEvent::Hide => {
+                        if let Some(active) = clipboard_handle.take() {
+                            let _ = active.update(cx, |_view, window, _cx| {
+                                crate::platform::clipboard::clear_panel_hwnd();
+                                window.remove_window();
+                            });
+                        }
+                    }
                     platform::clipboard::ClipboardEvent::Show => {
                         let config = config::load_or_create();
                         if !config.clipboard_enabled {
@@ -425,6 +425,7 @@ fn main() {
                                     entries.clone(),
                                     config.clipboard_max_entries,
                                     config.clipboard_item_font_size,
+                                    config.clipboard_sensitive_mask,
                                     theme,
                                     cx,
                                 )

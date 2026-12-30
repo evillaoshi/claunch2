@@ -46,6 +46,24 @@ pub struct AppConfig {
     /// Clipboard history item text size in logical pixels.
     #[serde(default = "default_clipboard_item_font_size")]
     pub clipboard_item_font_size: u32,
+    /// File entry paste mode: 0 = CF_HDROP file only, 1 = path text only, 2 = file + path text.
+    #[serde(default = "default_clipboard_file_output_mode")]
+    pub clipboard_file_output_mode: u32,
+    /// Pause clipboard recording while keeping existing history.
+    #[serde(default)]
+    pub clipboard_paused: bool,
+    /// Skip clipboard updates coming from password managers.
+    #[serde(default = "default_true")]
+    pub clipboard_ignore_password_managers: bool,
+    /// Comma/semicolon/newline separated process blacklist (optional .exe suffix).
+    #[serde(default)]
+    pub clipboard_blacklist: String,
+    /// Mask sensitive content in the clipboard panel (paste still uses plaintext).
+    #[serde(default = "default_true")]
+    pub clipboard_sensitive_mask: bool,
+    /// Burn-after-reading delay for sensitive entries in minutes (0 = off).
+    #[serde(default = "default_clipboard_burn_minutes")]
+    pub clipboard_burn_minutes: u32,
     /// Icon size in the 48px-wide tile.
     #[serde(default = "default_icon_size")]
     pub icon_size: u32,
@@ -127,6 +145,8 @@ fn default_hide_delay() -> u64 { 300 }
 fn default_clipboard_limit() -> usize { 100 }
 fn default_clipboard_display_count() -> usize { 10 }
 fn default_clipboard_item_font_size() -> u32 { 12 }
+fn default_clipboard_file_output_mode() -> u32 { 2 }
+fn default_clipboard_burn_minutes() -> u32 { 5 }
 fn default_theme() -> String { crate::theme::DEFAULT_ID.to_string() }
 fn default_icon_size() -> u32 { 32 }
 fn default_label_size() -> u32 { 12 }
@@ -137,6 +157,7 @@ pub fn screenshot_file_format() -> u32 { load_or_create().screenshot_file_format
 pub fn screenshot_hotkey() -> String { load_or_create().screenshot_hotkey.clone() }
 pub fn screenshot_hotkey_enabled() -> bool { load_or_create().screenshot_hotkey_enabled }
 pub fn screenshot_pin_auto_ocr() -> bool { load_or_create().screenshot_pin_auto_ocr }
+pub fn clipboard_file_output_mode() -> u32 { load_or_create().clipboard_file_output_mode }
 fn default_cols() -> usize { 12 }
 
 /// Portable config location: the directory containing the executable, not
@@ -287,6 +308,17 @@ pub fn load_or_create() -> AppConfig {
                     let _ = save(&config);
                     crate::platform::log::write("migrated config to version 12 (automatic pin OCR)");
                 }
+                if config.version < 13 {
+                    config.version = 13;
+                    if config.clipboard_file_output_mode > 2 {
+                        config.clipboard_file_output_mode = default_clipboard_file_output_mode();
+                    }
+                    if config.clipboard_burn_minutes > 1440 {
+                        config.clipboard_burn_minutes = default_clipboard_burn_minutes();
+                    }
+                    let _ = save(&config);
+                    crate::platform::log::write("migrated config to version 13 (clipboard privacy/options)");
+                }
                 if config.theme.trim().is_empty() || !crate::theme::exists(&config.theme) {
                     config.theme = default_theme();
                 }
@@ -370,7 +402,7 @@ pub fn default_config() -> AppConfig {
     // Mirrors the supplied CLaunch.ini: three pages, with the original five
     // button registrations on Page 1. Empty pages keep their slots.
     AppConfig {
-        version: 12,
+        version: 13,
         rows: 2,
         cols: 12,
         caption: default_caption(),
@@ -384,6 +416,12 @@ pub fn default_config() -> AppConfig {
         clipboard_max_entries: default_clipboard_limit(),
         clipboard_display_count: default_clipboard_display_count(),
         clipboard_item_font_size: default_clipboard_item_font_size(),
+        clipboard_file_output_mode: default_clipboard_file_output_mode(),
+        clipboard_paused: false,
+        clipboard_ignore_password_managers: true,
+        clipboard_blacklist: String::new(),
+        clipboard_sensitive_mask: true,
+        clipboard_burn_minutes: default_clipboard_burn_minutes(),
         icon_size: 32,
         label_size: 12,
         show_labels: true,

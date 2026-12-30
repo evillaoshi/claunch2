@@ -1,6 +1,8 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use std::ffi::c_void;
+use std::mem::size_of;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -8,9 +10,20 @@ use windows::core::BOOL;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, CoCreateInstance, CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
 };
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenProcess,
+    OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, S_FALSE, S_OK, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM, POINT, RECT, S_FALSE, S_OK,
+    WPARAM,
+};
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+};
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
@@ -22,16 +35,20 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    keybd_event, KEYEVENTF_KEYUP, ReleaseCapture, SetActiveWindow, SetFocus, VK_CONTROL,
+    keybd_event, GetAsyncKeyState, MapVirtualKeyW, ReleaseCapture, SendInput, SetActiveWindow, SetFocus,
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
+    VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetClassNameW, GetClientRect, GetCaretPos, GetCursorPos,
-    GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, GUITHREADINFO, GWL_EXSTYLE,
-    HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, PostMessageW, SetWindowLongPtrW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, SW_HIDE, SW_RESTORE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WM_NCLBUTTONDOWN,
-    WM_PAINT, WS_EX_NOACTIVATE,
+    GetForegroundWindow, GetGUIThreadInfo, GetParent, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    GUITHREADINFO, GWL_EXSTYLE, GW_OWNER, HTCAPTION, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+    IsIconic, IsWindow, IsWindowVisible, PostMessageW, SetWindowLongPtrW, SetForegroundWindow,
+    SetWindowPos, ShowWindow, SW_HIDE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WM_NCLBUTTONDOWN, WM_PAINT,
+    WS_EX_NOACTIVATE,
 };
 use windows::core::PCWSTR;
 
@@ -197,8 +214,336 @@ pub fn capture_paste_target() -> Option<PasteTarget> {
     }
 }
 
-/// Restores the original paste target and sends Ctrl+V to it.
+fn is_key_down(vk: i32) -> bool {
+    unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+}
+
+fn send_input_key(vk: u16, up: bool) -> u32 {
+    unsafe {
+        let scan = MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16;
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: scan,
+                    dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                    ..Default::default()
+                },
+            },
+        };
+        SendInput(&[input], size_of::<INPUT>() as i32)
+    }
+}
+
+fn release_held_modifiers_for_paste() {
+    // Wait briefly for the user's fingers to release trigger keys (Ctrl/Alt/Shift/Win).
+    for _ in 0..14 {
+        let ctrl = is_key_down(VK_CONTROL.0 as i32) || is_key_down(VK_LCONTROL.0 as i32) || is_key_down(VK_RCONTROL.0 as i32);
+        let alt = is_key_down(VK_MENU.0 as i32) || is_key_down(VK_LMENU.0 as i32) || is_key_down(VK_RMENU.0 as i32);
+        let shift = is_key_down(VK_SHIFT.0 as i32) || is_key_down(VK_LSHIFT.0 as i32) || is_key_down(VK_RSHIFT.0 as i32);
+        let win = is_key_down(VK_LWIN.0 as i32) || is_key_down(VK_RWIN.0 as i32);
+        if !(ctrl || alt || shift || win) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ctrl = is_key_down(VK_CONTROL.0 as i32) || is_key_down(VK_LCONTROL.0 as i32) || is_key_down(VK_RCONTROL.0 as i32);
+    let alt = is_key_down(VK_MENU.0 as i32) || is_key_down(VK_LMENU.0 as i32) || is_key_down(VK_RMENU.0 as i32);
+    let shift = is_key_down(VK_SHIFT.0 as i32) || is_key_down(VK_LSHIFT.0 as i32) || is_key_down(VK_RSHIFT.0 as i32);
+    let win = is_key_down(VK_LWIN.0 as i32) || is_key_down(VK_RWIN.0 as i32);
+    unsafe {
+        if alt {
+            // Ctrl mask prevents the target's menu bar from activating on Alt release.
+            let _ = send_input_key(VK_CONTROL.0, false);
+            let _ = send_input_key(VK_CONTROL.0, true);
+            let _ = send_input_key(VK_MENU.0, true);
+        }
+        if shift {
+            let _ = send_input_key(VK_SHIFT.0, true);
+        }
+        if ctrl {
+            let _ = send_input_key(VK_CONTROL.0, true);
+        }
+        if win {
+            let _ = send_input_key(0xE8, false);
+            let _ = send_input_key(0xE8, true);
+            let _ = send_input_key(VK_LWIN.0, true);
+            let _ = send_input_key(VK_RWIN.0, true);
+        }
+    }
+    std::thread::sleep(Duration::from_millis(6));
+}
+
+fn send_ctrl_v() -> bool {
+    if send_input_key(VK_CONTROL.0, false) == 0 {
+        return false;
+    }
+    std::thread::sleep(Duration::from_millis(8));
+    let v_sent = send_input_key(b'V' as u16, false);
+    std::thread::sleep(Duration::from_millis(12));
+    if v_sent > 0 {
+        let _ = send_input_key(b'V' as u16, true);
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    let _ = send_input_key(VK_CONTROL.0, true);
+    v_sent > 0
+}
+
+/// Foreground window title and process stem (lowercase, no .exe), used for
+/// clipboard source metadata and privacy blacklists.
+pub fn foreground_app_info() -> (String, String) {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return (String::new(), String::new());
+        }
+        let len = GetWindowTextLengthW(hwnd) as usize;
+        let title = if len > 0 {
+            let mut buf = vec![0u16; len.min(512) + 1];
+            let n = GetWindowTextW(hwnd, &mut buf) as usize;
+            String::from_utf16_lossy(&buf[..n]).chars().take(200).collect()
+        } else {
+            String::new()
+        };
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let mut process = String::new();
+        if pid != 0 {
+            if let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                let mut buf = vec![0u16; 1024];
+                let mut size = buf.len() as u32;
+                if QueryFullProcessImageNameW(
+                    handle,
+                    PROCESS_NAME_FORMAT(0),
+                    windows::core::PWSTR(buf.as_mut_ptr()),
+                    &mut size,
+                )
+                .is_ok()
+                {
+                    let path = String::from_utf16_lossy(&buf[..size as usize]);
+                    if let Some(stem) = std::path::Path::new(&path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                    {
+                        process = stem.to_ascii_lowercase();
+                    }
+                }
+                let _ = CloseHandle(handle);
+            }
+        }
+        (title, process)
+    }
+}
+
+fn query_token_integrity_rid(token: windows::Win32::Foundation::HANDLE) -> Option<u32> {
+    unsafe {
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut needed);
+        if needed == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        if GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr() as *mut c_void),
+            needed,
+            &mut needed,
+        )
+        .is_err()
+        {
+            return None;
+        }
+        let label = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        let sid = label.Label.Sid;
+        if sid.0.is_null() {
+            return None;
+        }
+        let count_ptr = GetSidSubAuthorityCount(sid);
+        if count_ptr.is_null() || *count_ptr == 0 {
+            return None;
+        }
+        let rid_ptr = GetSidSubAuthority(sid, (*count_ptr as u32) - 1);
+        if rid_ptr.is_null() {
+            return None;
+        }
+        Some(*rid_ptr)
+    }
+}
+
+fn current_integrity_level() -> u32 {
+    static LEVEL: OnceLock<u32> = OnceLock::new();
+    *LEVEL.get_or_init(|| unsafe {
+        let mut token = windows::Win32::Foundation::HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_ok() {
+            let rid = query_token_integrity_rid(token);
+            let _ = CloseHandle(token);
+            if let Some(v) = rid {
+                return v;
+            }
+        }
+        0x2000
+    })
+}
+
+/// Returns Ok(rid), or Err(true) when access was denied (typically a
+/// higher-integrity process).
+fn process_integrity_rid(pid: u32) -> Result<u32, bool> {
+    if pid == 0 {
+        return Err(false);
+    }
+    unsafe {
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(handle) => {
+                let mut token = windows::Win32::Foundation::HANDLE::default();
+                let result = if OpenProcessToken(handle, TOKEN_QUERY, &mut token).is_ok() {
+                    let rid = query_token_integrity_rid(token);
+                    let _ = CloseHandle(token);
+                    rid.ok_or(false)
+                } else {
+                    Err(GetLastError() == ERROR_ACCESS_DENIED)
+                };
+                let _ = CloseHandle(handle);
+                result
+            }
+            Err(_) => Err(GetLastError() == ERROR_ACCESS_DENIED),
+        }
+    }
+}
+
+/// True when the target window's process runs at a higher integrity level
+/// (elevated Administrator), in which case UIPI blocks our SendInput Ctrl+V.
+pub fn uipi_target_higher(hwnd_bits: isize) -> bool {
+    if hwnd_bits == 0 {
+        return false;
+    }
+    unsafe {
+        let hwnd = HWND(hwnd_bits as *mut c_void);
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return false;
+        }
+        let self_rid = current_integrity_level();
+        match process_integrity_rid(pid) {
+            Ok(target_rid) => target_rid > self_rid && target_rid >= 0x3000,
+            Err(access_denied) => access_denied && self_rid < 0x3000,
+        }
+    }
+}
+
+/// Detect light-dismiss transient popups (Excel AutoFilter, WPS/Qt filter
+/// dropdown, Win32 combo/menu) and fragile Explorer text inputs. Activating
+/// their owner window dismisses/collapses them, breaking paste.
+pub fn foreground_is_transient_or_fragile() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let root_cls = window_class(fg);
+        if matches!(
+            root_cls.as_str(),
+            "net ui tool window"
+                | "netuihwnd"
+                | "msocommandbarpopup"
+                | "excel:"
+                | "combobox"
+                | "#32768"
+                | "auto-suggest dropdown"
+                | "dropdown"
+                | "qt5qwindowtoolsavebits"
+                | "qt6qwindowtoolsavebits"
+        ) {
+            return true;
+        }
+        if root_cls.contains("popup")
+            && (root_cls.starts_with("qt") || root_cls.starts_with("mso") || root_cls.contains("dropdown"))
+        {
+            return true;
+        }
+        let is_explorer_root = matches!(root_cls.as_str(), "cabinetwclass" | "explorewclass" | "progman" | "workerw" | "#32770");
+        if !is_explorer_root {
+            return false;
+        }
+        let thread = GetWindowThreadProcessId(fg, None);
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if GetGUIThreadInfo(thread, &mut info).is_err() {
+            return false;
+        }
+        let mut focus = if !info.hwndFocus.0.is_null() { info.hwndFocus } else { fg };
+        let focus_cls = window_class(focus);
+        let mut ancestors: Vec<String> = Vec::new();
+        let mut cur = focus;
+        for _ in 0..8 {
+            let parent = GetParent(cur).unwrap_or_default();
+            if parent.0.is_null() {
+                break;
+            }
+            ancestors.push(window_class(parent));
+            cur = parent;
+        }
+        let focus_is_edit = focus_cls == "edit"
+            || focus_cls == "richedit20w"
+            || focus_cls == "richeditd2dpt"
+            || focus_cls == "directuihwnd"
+            || focus_cls == "searcheditboxwrapperclass"
+            || focus_cls == "windows.ui.core.corewindow"
+            || focus_cls == "windows.ui.input.inputsite.windowclass"
+            || focus_cls == "microsoft.ui.content.desktopchildsitebridge"
+            || focus_cls == "combobox"
+            || focus_cls == "comboboxex32"
+            || focus_cls == "uirnameedit";
+        if !focus_is_edit {
+            return false;
+        }
+        // Exclude folder file lists and navigation trees.
+        if ancestors.iter().any(|c| c == "syslistview32" || c == "systreeview32") {
+            // Rename edit inside a file list still sits under SHELLDLL_DefView + UIRenameControl.
+            if !(focus_cls == "edit" || focus_cls == "uirnameedit")
+                || !ancestors.iter().any(|c| c == "uirnamecontrol" || c == "directuihwnd")
+            {
+                return false;
+            }
+        }
+        let _ = &mut focus;
+        ancestors.iter().any(|c| {
+            c.contains("searcheditboxwrapper")
+                || c.contains("search box")
+                || c.contains("universalsearchband")
+                || c.contains("modernsearchbox")
+                || c.contains("address band root")
+                || c.contains("address")
+                || c.contains("search")
+                || c.contains("travelband")
+                || c.contains("rebar")
+                || c.contains("navigation")
+                || c.contains("desktopchildsitebridge")
+                || c.contains("xaml")
+                || c.contains("uirnamecontrol")
+        }) || focus_cls == "edit"
+            || focus_cls == "richedit20w"
+            || focus_cls == "richeditd2dpt"
+            || focus_cls == "combobox"
+            || focus_cls == "comboboxex32"
+    }
+}
+
+static PASTE_SERIAL_LOCK: Mutex<()> = Mutex::new(());
+
+/// Restores the original paste target (only when needed) and sends Ctrl+V.
+/// If an external window is already foreground we never call
+/// SetForegroundWindow, so transient popups and Explorer text inputs keep
+/// their focus.
 pub fn paste_into_target(target: PasteTarget) {
+    let _serial = PASTE_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
         if target.foreground == 0 {
             return;
@@ -206,40 +551,56 @@ pub fn paste_into_target(target: PasteTarget) {
         let foreground = HWND(target.foreground as *mut c_void);
         let focus = HWND(target.focus as *mut c_void);
         let active = HWND(target.active as *mut c_void);
-        let current_thread = GetCurrentThreadId();
-        let attached = target.thread != 0
-            && target.thread != current_thread
-            && AttachThreadInput(current_thread, target.thread, true).as_bool();
-
-        if IsWindow(Some(foreground)).as_bool() {
-            let _ = ShowWindow(foreground, SW_RESTORE);
-            let _ = BringWindowToTop(foreground);
-            if !SetForegroundWindow(foreground).as_bool() {
-                super::log::write("paste target: SetForegroundWindow failed");
+        let cur_pid = GetCurrentProcessId();
+        let fg = GetForegroundWindow();
+        let mut fg_pid = 0u32;
+        if !fg.0.is_null() {
+            GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        }
+        let external_fg = fg_pid != 0 && fg_pid != cur_pid;
+        if !external_fg {
+            // We (or nobody) currently hold foreground: restore the target.
+            let restore = if IsWindow(Some(foreground)).as_bool() && IsWindowVisible(foreground).as_bool() {
+                foreground
+            } else {
+                GetWindow(foreground, GW_OWNER).unwrap_or(foreground)
+            };
+            if IsWindow(Some(restore)).as_bool() {
+                let current_thread = GetCurrentThreadId();
+                let attached = target.thread != 0
+                    && target.thread != current_thread
+                    && AttachThreadInput(current_thread, target.thread, true).as_bool();
+                if IsIconic(restore).as_bool() {
+                    let _ = ShowWindow(restore, SW_RESTORE);
+                }
+                let _ = BringWindowToTop(restore);
+                if !SetForegroundWindow(restore).as_bool() {
+                    super::log::write("paste target: SetForegroundWindow failed");
+                }
+                let _ = SetActiveWindow(restore);
+                if target.active != 0 && IsWindow(Some(active)).as_bool() {
+                    let _ = SetActiveWindow(active);
+                }
+                if target.focus != 0 && IsWindow(Some(focus)).as_bool() {
+                    let _ = SetFocus(Some(focus));
+                }
+                if attached {
+                    let _ = AttachThreadInput(current_thread, target.thread, false);
+                }
             }
-            let _ = SetActiveWindow(foreground);
-            if target.active != 0 && IsWindow(Some(active)).as_bool() {
-                let _ = SetActiveWindow(active);
-            }
+            std::thread::sleep(Duration::from_millis(60));
+        } else {
+            std::thread::sleep(Duration::from_millis(20));
         }
-        if target.focus != 0 && IsWindow(Some(focus)).as_bool() {
-            let _ = SetFocus(Some(focus));
+        release_held_modifiers_for_paste();
+        if uipi_target_higher(target.foreground) {
+            super::log::write("paste target: UIPI blocks SendInput into elevated window");
+            return;
         }
-        if attached {
-            let _ = AttachThreadInput(current_thread, target.thread, false);
-        }
-
-        // Give the target window a frame to process the foreground change.
-        std::thread::sleep(Duration::from_millis(20));
-
-
-        keybd_event(VK_CONTROL.0 as u8, 0, Default::default(), 0);
-        keybd_event(b'V', 0, Default::default(), 0);
-        keybd_event(b'V', 0, KEYEVENTF_KEYUP, 0);
-        keybd_event(VK_CONTROL.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+        let ok = send_ctrl_v();
         super::log::write(&format!(
-            "paste target: restored foreground={} focus={} thread={} and sent Ctrl+V",
-            target.foreground, target.focus, target.thread
+            "paste target: foreground={} focus={} thread={} external_fg={} ctrl_v_sent={}",
+            target.foreground, target.focus, target.thread, external_fg, ok
         ));
     }
 }
@@ -983,12 +1344,92 @@ pub fn place_and_show_at(
             }
         }
 
+        // SetWindowPos(HWND_TOPMOST) does not reorder a window that is already
+        // topmost, so it can stay behind other topmost windows (taskbar, our own
+        // pins, other launchers). Explicitly move it to the top of the Z order.
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+
+        // The activating bottom-edge click was delivered to whatever was under
+        // the cursor (usually the taskbar/desktop), not to us, so the Windows
+        // foreground lock can reject SetForegroundWindow. A harmless ALT tap
+        // satisfies the lock (same trick GPUI's Window::activate uses) and
+        // attaching to the foreground thread's input queue makes the call
+        // reliable. The window still gets shown even if activation fails.
+        keybd_event(VK_MENU.0 as u8, 0, Default::default(), 0);
+        keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+        let current_thread = GetCurrentThreadId();
+        let mut attached_tid = 0u32;
+        let foreground = GetForegroundWindow();
+        if !foreground.0.is_null() && foreground != hwnd {
+            let tid = GetWindowThreadProcessId(foreground, None);
+            if tid != 0 && tid != current_thread {
+                if AttachThreadInput(current_thread, tid, true).as_bool() {
+                    attached_tid = tid;
+                }
+            }
+        }
+        let _ = BringWindowToTop(hwnd);
         if !SetForegroundWindow(hwnd).as_bool() {
             super::log::write("SetForegroundWindow failed (window still shown topmost)");
         }
         let _ = SetActiveWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
+        if attached_tid != 0 {
+            let _ = AttachThreadInput(current_thread, attached_tid, false);
+        }
     }
+}
+
+/// Re-asserts the popup's Z order without activating or moving it.
+pub fn raise_popup(hwnd: HWND, always_on_top: bool) {
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+            return;
+        }
+        let after = if always_on_top { HWND_TOPMOST } else { HWND_TOP };
+        let _ = SetWindowPos(
+            hwnd,
+            Some(after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        if always_on_top {
+            // Move to the top of the topmost band even if already topmost.
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// Explorer's taskbar (and other topmost windows) can raise itself shortly after
+/// the bottom-edge click that revealed the popup, covering it again. Re-assert
+/// the popup for a short window after showing so it ends up on top.
+pub fn schedule_popup_raise(hwnd: HWND, always_on_top: bool) {
+    let raw = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        for delay in [40u64, 120, 260, 480] {
+            std::thread::sleep(Duration::from_millis(delay));
+            raise_popup(HWND(raw as *mut c_void), always_on_top);
+        }
+    });
 }
 
 /// Returns the screen-X centre of the window's outer rectangle, used to keep

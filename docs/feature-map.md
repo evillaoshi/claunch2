@@ -264,3 +264,10 @@ src/
 - 皮肤兼容性：原版 skin.xml 规范较大，先做主题再做兼容解析。
 
 - **LumaShot 截图功能整合 · 阶段 1（v0.19.0）**：用 Rust + GPUI 重写截图编辑器（不依赖 LumaShot.exe）。全局热键 `Ctrl+Alt+S` 与托盘「截图」入口；GDI BitBlt 冻结虚拟桌面（含光标采样）；全屏覆盖层支持框选、单击选窗、`F` 当前屏全屏、`A` 全部屏、选区移动/8 向缩放、悬停窗口高亮、放大镜开关、取色（`C` 复制颜色）。标注工具：矩形、椭圆、箭头、画笔、荧光笔、文字（内联输入框 + 真实字体）、序号、马赛克；`1-5` 切换颜色、`Ctrl+Z/Y` 撤销重做、`Delete` 删除。`Enter`/`Ctrl+C` 复制、`Ctrl+S` 保存、`Esc` 取消。剪贴板写入 `CF_DIB` 图片 + 可选 `CF_HDROP` 临时文件（PNG/JPEG/BMP，24 小时清理），导出文字用 GDI 系统字体栅格化；剪贴板历史仍只记录文本/文件列表。新增截图配置项与 config version 8。
+
+- **v0.19.51**：修复截图「复制」写入剪贴板的 CF_DIB 头错误（biBitCount=0 / biCompression 非法 / biSizeImage=0）与 HGLOBAL 少分配 36 字节导致的粘贴无内容、可能堆损坏崩溃；capture 强制 alpha=255。
+
+
+- **v0.19.52**：剪贴板历史增强（CopyBox 借鉴）。P0：线程本地 clipboard owner HWND+退避重试；内部写入抑制（截图复制/历史写回不污染历史）；文件条目 CF_HDROP 写入与三种粘贴模式；4MiB 文本上限/GlobalSize 校验/占位符清洗/Copy as path 升级文件条目；粘贴焦点保护（外部前台不抢焦点）、SendInput 分阶段 Ctrl+V、修饰键清理、UIPI 提示、串行粘贴锁；面板键盘导航（↑↓/Enter/Shift+Enter/1-9/Alt+1-9/Del/Ctrl+Z/F2/Esc）、删除撤销、点击外部收起、Win+V 切换；SQLite 共享连接 WAL/busy_timeout/schema 迁移/SHA-256 去重/置顶保护/persist=false 纯内存；暂停捕获、密码管理器与自定义进程黑名单。P1.4：编辑备注、右键菜单、置顶。P1.6：敏感信息遮罩与阅后即焚倒计时。配置版本 13。
+
+- **v0.19.53**：修复设置页剪贴板 tab 窄窗口按钮过宽/文字不居中问题。`pill()` 改为 `min_h(26)+py(3)+max_w_full+text_center` 可随宽度收缩换行；剪贴板页「文件条目粘贴方式」「清空剪贴板历史」与截图页「重新映射」按钮包进 `flex_wrap` 行避免在 flex column 中被拉伸满宽；`settings-content` 改为 `flex_col + min_w(0) + overflow_x_hidden`；`check_row/switch_row/numeric_combo` 文本允许收缩换行（`min_w(0)`、`flex_1`、`min_h`），窄窗口不再横向溢出/文字偏位。

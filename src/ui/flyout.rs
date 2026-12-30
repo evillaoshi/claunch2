@@ -854,6 +854,7 @@ impl Flyout {
             platform::win::prepare_popup(hwnd);
             let anchor = self.anchor_centre_x;
             platform::win::place_and_show_at(hwnd, width, height, self.always_on_top, anchor);
+            platform::win::schedule_popup_raise(hwnd, self.always_on_top);
             if self.anchor_centre_x.is_none() {
                 self.anchor_centre_x = platform::win::window_centre_x(hwnd);
             }

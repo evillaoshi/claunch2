@@ -146,6 +146,12 @@ pub fn capture_virtual_desktop(include_cursor: bool) -> Option<CapturedFrame> {
         if read <= 0 {
             return None;
         }
+        // GDI does not preserve the alpha byte in 32bpp BI_RGB captures (it
+        // usually comes back 0). Force opaque alpha like LumaShot's desktop
+        // capture so saved PNGs and clipboard DIBs are opaque everywhere.
+        for px in bgra.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
         Some(CapturedFrame {
             origin_x: x,
             origin_y: y,

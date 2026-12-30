@@ -129,10 +129,11 @@ enum StepperField {
     ClipboardMaxEntries,
     ClipboardDisplayCount,
     ClipboardFontSize,
+    ClipboardBurnMinutes,
 }
 
 impl StepperField {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Cols,
         Self::Rows,
         Self::HideDelay,
@@ -141,6 +142,7 @@ impl StepperField {
         Self::ClipboardMaxEntries,
         Self::ClipboardDisplayCount,
         Self::ClipboardFontSize,
+        Self::ClipboardBurnMinutes,
     ];
 
     fn id(self) -> &'static str {
@@ -153,6 +155,7 @@ impl StepperField {
             Self::ClipboardMaxEntries => "clipboard-max",
             Self::ClipboardDisplayCount => "clipboard-display-count",
             Self::ClipboardFontSize => "clipboard-font",
+            Self::ClipboardBurnMinutes => "clipboard-burn",
         }
     }
 
@@ -166,6 +169,7 @@ impl StepperField {
             Self::ClipboardMaxEntries => "最多保留（存储）",
             Self::ClipboardDisplayCount => "可见条数（滚动查看更多）",
             Self::ClipboardFontSize => "历史文字大小（px）",
+            Self::ClipboardBurnMinutes => "敏感信息阅后即焚（分钟，0=关闭）",
         }
     }
 
@@ -187,6 +191,7 @@ impl StepperField {
             Self::ClipboardMaxEntries => 10,
             Self::ClipboardDisplayCount => 1,
             Self::ClipboardFontSize => 8,
+            Self::ClipboardBurnMinutes => 0,
         }
     }
 
@@ -200,6 +205,7 @@ impl StepperField {
             Self::ClipboardMaxEntries => 1_000,
             Self::ClipboardDisplayCount => 1_000,
             Self::ClipboardFontSize => 32,
+            Self::ClipboardBurnMinutes => 1440,
         }
     }
 
@@ -213,6 +219,7 @@ impl StepperField {
             Self::ClipboardMaxEntries => &[20, 50, 100, 150, 200, 300, 500],
             Self::ClipboardDisplayCount => &[5, 10, 15, 20, 30, 50],
             Self::ClipboardFontSize => &[8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 28, 32],
+            Self::ClipboardBurnMinutes => &[0, 1, 5, 10, 15, 30, 60, 120],
         }
     }
 
@@ -226,6 +233,7 @@ impl StepperField {
             Self::ClipboardMaxEntries => config.clipboard_max_entries as u64,
             Self::ClipboardDisplayCount => config.clipboard_display_count as u64,
             Self::ClipboardFontSize => config.clipboard_item_font_size as u64,
+            Self::ClipboardBurnMinutes => config.clipboard_burn_minutes as u64,
         }
     }
 
@@ -240,6 +248,7 @@ impl StepperField {
             Self::ClipboardMaxEntries => config.clipboard_max_entries = value as usize,
             Self::ClipboardDisplayCount => config.clipboard_display_count = value as usize,
             Self::ClipboardFontSize => config.clipboard_item_font_size = value as u32,
+            Self::ClipboardBurnMinutes => config.clipboard_burn_minutes = value as u32,
         }
     }
 }
@@ -315,6 +324,7 @@ pub struct SettingsView {
     open_numeric_combo: Option<StepperField>,
     caption_input: Entity<TextInput>,
     hotkey_input: Entity<TextInput>,
+    clipboard_blacklist_input: Entity<TextInput>,
     /// Whether we are capturing a new screenshot hotkey from key presses.
     capturing_hotkey: bool,
     focus_handle: FocusHandle,
@@ -370,6 +380,13 @@ impl SettingsView {
         let caption_input = cx.new(|cx| TextInput::new("claunch2", caption, cx));
         let hotkey_text = config.screenshot_hotkey.clone();
         let hotkey_input = cx.new(|cx| TextInput::new("Ctrl+F1", hotkey_text, cx));
+        let clipboard_blacklist_input = cx.new(|cx| {
+            TextInput::new(
+                "例如 keepass.exe, banking.exe（逗号或换行分隔）",
+                config.clipboard_blacklist.clone(),
+                cx,
+            )
+        });
 
         let mut view = Self {
             config,
@@ -388,6 +405,7 @@ impl SettingsView {
             open_numeric_combo: None,
             caption_input,
             hotkey_input,
+            clipboard_blacklist_input,
             capturing_hotkey: false,
             focus_handle: cx.focus_handle(),
             sender,
@@ -925,6 +943,12 @@ impl SettingsView {
         self.commit_page_name(cx);
         self.commit_item(cx);
 
+        self.config.clipboard_blacklist = self
+            .clipboard_blacklist_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
         self.config.caption = {
             let caption = self.caption_input.read(cx).text().trim().to_string();
             if caption.is_empty() {
@@ -1258,6 +1282,7 @@ impl SettingsView {
         let control = div()
             .relative()
             .w(px(150.))
+            .flex_none()
             .flex()
             .items_center()
             .gap(px(2.))
@@ -1305,9 +1330,12 @@ impl SettingsView {
             .flex()
             .items_center()
             .justify_between()
-            .h(px(34.))
+            .gap(px(6.))
+            .min_h(px(34.))
             .child(
                 div()
+                    .flex_1()
+                    .min_w(px(0.))
                     .text_size(px(12.))
                     .text_color(rgb(TEXT))
                     .child(field.label()),
@@ -1508,6 +1536,9 @@ fn resolve_group_drop(
 
 fn card() -> Div {
     div()
+        .w_full()
+        .min_w(px(0.))
+        .max_w_full()
         .flex()
         .flex_col()
         .bg(rgb(CARD))
@@ -1525,11 +1556,14 @@ fn pill(
     let text: SharedString = text.into();
     div()
         .id(id)
-        .h(px(26.))
+        .min_h(px(26.))
+        .py(px(3.))
         .px(px(9.))
+        .max_w_full()
         .flex()
         .items_center()
         .justify_center()
+        .text_center()
         .rounded(px(4.))
         .border_1()
         .border_color(rgb(if primary { ACCENT } else { BORDER }))
@@ -1552,6 +1586,7 @@ fn section_title(title: &'static str) -> Div {
 fn hint(text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
     div()
+        .min_w(px(0.))
         .text_size(px(11.))
         .line_height(px(17.))
         .text_color(rgb(MUTED))
@@ -1581,7 +1616,8 @@ fn check_row(
     let text: SharedString = text.into();
     div()
         .id(id)
-        .h(px(32.))
+        .min_h(px(32.))
+        .py(px(3.))
         .px(px(6.))
         .flex()
         .items_center()
@@ -1605,6 +1641,8 @@ fn check_row(
         )
         .child(
             div()
+                .flex_1()
+                .min_w(px(0.))
                 .text_size(px(12.))
                 .text_color(rgb(TEXT))
                 .child(text),
@@ -1619,7 +1657,8 @@ fn switch_row(
     let text: SharedString = text.into();
     div()
         .id(id)
-        .h(px(32.))
+        .min_h(px(32.))
+        .py(px(3.))
         .px(px(6.))
         .flex()
         .items_center()
@@ -1630,12 +1669,14 @@ fn switch_row(
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.))
                 .text_size(px(12.))
                 .text_color(rgb(TEXT))
                 .child(text),
         )
         .child(
             div()
+                .flex_none()
                 .w(px(40.))
                 .h(px(22.))
                 .rounded(px(11.))
@@ -1784,7 +1825,7 @@ impl Render for SettingsView {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(MUTED))
-                            .child("v0.19.49"),
+                            .child("v0.19.53"),
                     ),
             )
             .child(
@@ -1798,7 +1839,11 @@ impl Render for SettingsView {
                         div()
                             .id("settings-content")
                             .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
                             .overflow_y_scroll()
+                            .overflow_x_hidden()
                             .p(px(10.))
                             .child(content),
                     ),
@@ -2003,6 +2048,73 @@ impl SettingsView {
                     this.mark_dirty(cx);
                 })),
             )
+            .child(
+                switch_row(
+                    "clipboard-paused",
+                    "暂停记录剪贴板（保留已有历史）",
+                    self.config.clipboard_paused,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.config.clipboard_paused = !this.config.clipboard_paused;
+                    this.mark_dirty(cx);
+                })),
+            )
+            .child(
+                switch_row(
+                    "clipboard-ignore-password-managers",
+                    "忽略密码管理器（1Password / Bitwarden / KeePass 等）",
+                    self.config.clipboard_ignore_password_managers,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.config.clipboard_ignore_password_managers =
+                        !this.config.clipboard_ignore_password_managers;
+                    this.mark_dirty(cx);
+                })),
+            )
+            .child(
+                switch_row(
+                    "clipboard-sensitive-mask",
+                    "遮罩敏感信息（API Key / 密码 / 身份证 / 银行卡 / 手机号）",
+                    self.config.clipboard_sensitive_mask,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.config.clipboard_sensitive_mask = !this.config.clipboard_sensitive_mask;
+                    this.mark_dirty(cx);
+                })),
+            )
+            .child(div().h(px(3.)))
+            .child(section_title("敏感信息阅后即焚（分钟，0=关闭）"))
+            .child(self.numeric_combo(StepperField::ClipboardBurnMinutes, cx))
+            .child(div().h(px(3.)))
+            .child(section_title("文件条目粘贴方式"))
+            .child(hint("复制历史里的文件条目时写入剪贴板的内容。文件+路径同时写入兼容资源管理器和文本编辑器。"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        pill(
+                            "clipboard-file-mode",
+                            match self.config.clipboard_file_output_mode {
+                                0 => "仅文件（CF_HDROP）",
+                                1 => "仅路径文本",
+                                _ => "文件 + 路径文本（推荐）",
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.config.clipboard_file_output_mode =
+                                (this.config.clipboard_file_output_mode + 1) % 3;
+                            this.mark_dirty(cx);
+                        })),
+                    ),
+            )
+            .child(div().h(px(3.)))
+            .child(section_title("隐私进程黑名单"))
+            .child(hint("这些进程复制的内容不会写入剪贴板历史；逗号、分号或换行分隔，可省略 .exe。"))
+            .child(field("进程名", self.clipboard_blacklist_input.clone()))
             .child(div().h(px(3.)))
             .child(section_title("最多保留（存储）"))
             .child(self.numeric_combo(StepperField::ClipboardMaxEntries, cx))
@@ -2014,16 +2126,23 @@ impl SettingsView {
             .child(self.numeric_combo(StepperField::ClipboardFontSize, cx))
             .child(div().h(px(3.)))
             .child(hint(format!(
-                "按 Win+V 打开历史面板；点击记录即可重新复制。当前数据库：{}",
+                "按 Win+V 打开历史面板；↑↓ 选择、Enter 粘贴、Shift+Enter 仅路径/纯文本、Alt/1-9 快贴、Del 删除、Ctrl+Z 撤销、F2 编辑备注。未开启“退出后保留历史”时历史仅保存在内存，不写磁盘。当前数据库：{}",
                 db_path.display()
             )))
             .child(
-                pill("clipboard-clear", "清空剪贴板历史", false)
-                    .text_color(rgb(DANGER))
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        platform::clipboard::clear();
-                        this.set_status("剪贴板历史已清空", false, cx);
-                    })),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        pill("clipboard-clear", "清空剪贴板历史", false)
+                            .text_color(rgb(DANGER))
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                platform::clipboard::clear();
+                                this.set_status("剪贴板历史已清空", false, cx);
+                            })),
+                    ),
             )
     }
 
@@ -2058,14 +2177,21 @@ impl SettingsView {
                 self.config.screenshot_hotkey
             )))
             .child(
-                pill("screenshot-remap",
-                     if self.capturing_hotkey { "请按下快捷键…" } else { "点击重新映射快捷键" },
-                     self.capturing_hotkey)
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.capturing_hotkey = true;
-                        this.set_status("请按下新的截图快捷键（Ctrl/Alt/Shift/Win + 键）", false, cx);
-                        cx.notify();
-                    })),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        pill("screenshot-remap",
+                             if self.capturing_hotkey { "请按下快捷键…" } else { "点击重新映射快捷键" },
+                             self.capturing_hotkey)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.capturing_hotkey = true;
+                                this.set_status("请按下新的截图快捷键（Ctrl/Alt/Shift/Win + 键）", false, cx);
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(hint(
                 "点击上方按钮后直接按下组合键即可重新映射，例如 Ctrl+F1、Ctrl+E。原版默认 Ctrl+F1。",
@@ -2990,7 +3116,7 @@ impl SettingsView {
             )
             .child(div().h(px(3.)))
             .child(section_title("关于"))
-            .child(info_row("程序", "claunch2 v0.19.49"))
+            .child(info_row("程序", "claunch2 v0.19.53"))
             .child(info_row("参考", "CLaunch 4.2.6.0 (Pyonkichi)"))
             .child(info_row("UI", "Rust + GPUI / DirectComposition"))
             .child(info_row("日志", log_path))

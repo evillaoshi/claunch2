@@ -7,9 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::GlobalFree;
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-};
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, SetClipboardData};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::{CF_DIB, CF_HDROP};
@@ -370,16 +368,50 @@ pub fn cleanup_old_files() {
     }
 }
 
+/// Build a bottom-up 32bpp BI_RGB DIB (BITMAPINFOHEADER + pixels) for CF_DIB.
+/// `bgra` must be top-down 32-bit BGRA.
+pub fn build_dib(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let count = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or("bad image dimensions")?;
+    if count == 0 || count > (u32::MAX as usize - 40) / 4 {
+        return Err("bad image dimensions".into());
+    }
+    if bgra.len() != count * 4 {
+        return Err("bad image buffer".into());
+    }
+    let bytes = 40 + count * 4;
+    let mut dib = vec![0u8; bytes];
+    // BITMAPINFOHEADER (40 bytes):
+    dib[0..4].copy_from_slice(&40u32.to_ne_bytes()); // biSize
+    dib[4..8].copy_from_slice(&(width as i32).to_ne_bytes()); // biWidth
+    dib[8..12].copy_from_slice(&(height as i32).to_ne_bytes()); // biHeight (>0 = bottom-up)
+    dib[12..14].copy_from_slice(&1u16.to_ne_bytes()); // biPlanes = 1
+    dib[14..16].copy_from_slice(&32u16.to_ne_bytes()); // biBitCount = 32
+    dib[16..20].copy_from_slice(&0u32.to_ne_bytes()); // biCompression = BI_RGB
+    dib[20..24].copy_from_slice(&((count * 4) as u32).to_ne_bytes()); // biSizeImage
+    let stride = width as usize * 4;
+    for y in 0..height as usize {
+        let src = (height as usize - 1 - y) * stride;
+        let row = &mut dib[40 + y * stride..40 + (y + 1) * stride];
+        row.copy_from_slice(&bgra[src..src + stride]);
+        // 32bpp BI_RGB ignores alpha in some apps and treats 0 as transparent
+        // in others; screenshots are always opaque.
+        for px in row.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    }
+    Ok(dib)
+}
+
 /// Publish BGRA pixels (+ optional file) to the system clipboard.
 /// `bgra` must be top-down 32-bit BGRA.
 pub fn publish_to_clipboard(bgra: &[u8], width: u32, height: u32, file: Option<&Path>) -> Result<(), String> {
+    // Screenshot copies are internal writes: suppress clipboard history capture.
+    crate::platform::clipboard::suppress_internal(1500);
     unsafe {
-        let count = (width as usize) * (height as usize);
-        if bgra.len() != count * 4 {
-            return Err("bad image buffer".into());
-        }
-        let bytes = size_of::<u32>() + count * 4;
-        let Ok(global) = GlobalAlloc(GMEM_MOVEABLE, bytes) else {
+        let dib = build_dib(bgra, width, height)?;
+        let Ok(global) = GlobalAlloc(GMEM_MOVEABLE, dib.len()) else {
             return Err("GlobalAlloc failed".into());
         };
         let ptr = GlobalLock(global) as *mut u8;
@@ -387,30 +419,23 @@ pub fn publish_to_clipboard(bgra: &[u8], width: u32, height: u32, file: Option<&
             let _ = GlobalFree(Some(global));
             return Err("GlobalLock failed".into());
         }
-        // BITMAPINFOHEADER is 40 bytes; store a manual header to avoid the
-        // windows crate's BITMAPINFO layout complexity.
-        std::ptr::write_bytes(ptr, 0, 40);
-        let hdr = ptr as *mut u32;
-        *hdr = 40;                                  // biSize
-        *hdr.add(1) = width as u32;                 // biWidth
-        *hdr.add(2) = height as u32;                // biHeight (bottom-up below)
-        *hdr.add(3) = 1;                            // biPlanes
-        *hdr.add(4) = 32 | (4 << 16);               // biBitCount=32 in low half
-        let dst = ptr.add(40);
-        // DIB is bottom-up: flip rows while keeping BGRA bytes.
-        let stride = width as usize * 4;
-        for y in 0..height as usize {
-            let src = (height as usize - 1 - y) * stride;
-            std::ptr::copy_nonoverlapping(bgra.as_ptr().add(src), dst.add(y * stride), stride);
-        }
+        std::ptr::copy_nonoverlapping(dib.as_ptr(), ptr, dib.len());
         let _ = GlobalUnlock(global);
 
         let mut file_global = None;
         if let Some(path) = file {
             let wide: Vec<u16> = path.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
             let dbf = 20 + wide.len() * 2; // DROPFILES header + wide path
-            let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, dbf) else { return Err("GlobalAlloc for file failed".into()); };
+            let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, dbf) else {
+                let _ = GlobalFree(Some(global));
+                return Err("GlobalAlloc for file failed".into());
+            };
             let p = GlobalLock(g) as *mut u8;
+            if p.is_null() {
+                let _ = GlobalFree(Some(g));
+                let _ = GlobalFree(Some(global));
+                return Err("GlobalLock for file failed".into());
+            }
             std::ptr::write_bytes(p, 0, dbf);
             let dw = p as *mut u32;
             *dw = 20;   // pFiles offset
@@ -420,24 +445,56 @@ pub fn publish_to_clipboard(bgra: &[u8], width: u32, height: u32, file: Option<&
             file_global = Some(g);
         }
 
-        let mut ok = false;
-        for attempt in 0..6 {
-            if OpenClipboard(None).is_ok() {
-                ok = true;
-                break;
+        if !crate::platform::clipboard::open_clipboard_retry(None) {
+            let _ = GlobalFree(Some(global));
+            if let Some(g) = file_global {
+                let _ = GlobalFree(Some(g));
             }
-            std::thread::sleep(std::time::Duration::from_millis(15 * (attempt + 1)));
+            return Err("clipboard is busy".into());
         }
-        if !ok { return Err("clipboard is busy".into()); }
         let _ = EmptyClipboard();
         let image_ok = SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(global.0))).is_ok();
+        if !image_ok {
+            let _ = GlobalFree(Some(global));
+        }
         let mut file_ok = true;
         if let Some(g) = file_global {
             file_ok = SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(g.0))).is_ok();
+            if !file_ok {
+                let _ = GlobalFree(Some(g));
+            }
         }
         let _ = CloseClipboard();
         if !image_ok { return Err("cannot copy image".into()); }
         if !file_ok { return Err("cannot copy screenshot file".into()); }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dib_header_and_rows_are_valid() {
+        // 2x2 top-down BGRA: top row red, green; bottom row blue, white.
+        let bgra = vec![
+            0, 0, 255, 0, 0, 255, 0, 0,
+            255, 0, 0, 0, 255, 255, 255, 0,
+        ];
+        let dib = build_dib(&bgra, 2, 2).unwrap();
+        assert_eq!(dib.len(), 40 + 16);
+        assert_eq!(u32::from_ne_bytes(dib[0..4].try_into().unwrap()), 40);
+        assert_eq!(i32::from_ne_bytes(dib[4..8].try_into().unwrap()), 2);
+        assert_eq!(i32::from_ne_bytes(dib[8..12].try_into().unwrap()), 2);
+        assert_eq!(u16::from_ne_bytes(dib[12..14].try_into().unwrap()), 1);
+        assert_eq!(u16::from_ne_bytes(dib[14..16].try_into().unwrap()), 32);
+        assert_eq!(u32::from_ne_bytes(dib[16..20].try_into().unwrap()), 0);
+        assert_eq!(u32::from_ne_bytes(dib[20..24].try_into().unwrap()), 16);
+        // bottom row first (blue, white), then top row (red, green); alpha 255.
+        assert_eq!(&dib[40..44], &[255, 0, 0, 255]);
+        assert_eq!(&dib[44..48], &[255, 255, 255, 255]);
+        assert_eq!(&dib[48..52], &[0, 0, 255, 255]);
+        assert_eq!(&dib[52..56], &[0, 255, 0, 255]);
     }
 }

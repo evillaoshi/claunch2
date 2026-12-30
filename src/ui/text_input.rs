@@ -149,7 +149,14 @@ impl TextInput {
                 self.move_to(0, cx);
                 self.select_to(self.content.len(), cx);
             }
-            SearchCommand::Escape => {}
+            SearchCommand::Escape
+            | SearchCommand::Up
+            | SearchCommand::Down
+            | SearchCommand::Enter
+            | SearchCommand::ShiftEnter
+            | SearchCommand::Undo
+            | SearchCommand::EditNote
+            | SearchCommand::QuickPaste(_) => {}
         }
     }
 

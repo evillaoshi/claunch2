@@ -1,4 +1,5 @@
 pub mod clipboard;
+pub mod clipboard_sensitive;
 pub mod dialog;
 pub mod hotkey;
 pub mod icons;
